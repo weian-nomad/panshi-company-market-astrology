@@ -346,10 +346,15 @@ function isValid(node: JsonSchema, value: unknown, root: JsonSchema): boolean {
   return errors.length === 0;
 }
 
-function errorsFor(value: unknown): string[] {
+/** Full-envelope validation against an ARBITRARY root, so a mutated clone can be probed. */
+function errorsForAgainst(root: JsonSchema, value: unknown): string[] {
   const errors: string[] = [];
-  validate(schema, value, schema, "$", errors);
+  validate(root, value, root, "$", errors);
   return errors;
+}
+
+function errorsFor(value: unknown): string[] {
+  return errorsForAgainst(schema, value);
 }
 
 function withField(field: string, value: JsonValue): Record<string, JsonValue> {
@@ -1150,6 +1155,542 @@ test("N4b: other unsupported value shapes on implemented keywords are named by p
 });
 
 // ---------------------------------------------------------------------------
+// N6 — every `pattern` in the schema has ORACLE-INDEPENDENT negative coverage
+//
+// The gap an independent reviewer measured: replacing the patterns of
+// `$defs/sha256Digest`, `$defs/factRevisionId`, `$defs/revisionId`,
+// `properties/manifestId` and `properties/signatureKeyId` with `^.*$` — i.e.
+// deleting the constraint outright — left the whole suite green, the
+// opportunistic ajv oracle included. A relaxed sha256Digest would seal
+// "not-a-hash" as a digest; a relaxed factRevisionId would let a filesystem path
+// or a credential string be sealed as a fact id. CI would have said nothing.
+//
+// So every pattern-bearing node in the schema is registered below with values it
+// MUST reject and values it MUST accept, and the registry is checked against the
+// schema in BOTH directions: a new pattern with no negative coverage fails, and
+// a pattern that disappeared fails too. Each pattern is then asserted twice —
+// against its own regex, and through full-envelope validation at every field
+// that reaches it, which is what also catches an unhooked `$ref` rather than
+// only a widened pattern. Nothing in this section touches ajv.
+// ---------------------------------------------------------------------------
+
+type PatternCases = {
+  /** Values the pattern MUST reject. Relaxing the pattern makes these fail. */
+  readonly rejects: readonly string[];
+  /** Values it MUST accept, so an over-tightened pattern is caught as well. */
+  readonly accepts: readonly string[];
+};
+
+/** Values every RFC-3339-shaped instant field must refuse. */
+const REJECTED_INSTANT_VALUES = [
+  "",
+  " ",
+  "yesterday-ish",
+  "not-a-date",
+  "2026-07-24",
+  "2026-07-24T12:00:00+08:00",
+  "2026-07-24T12:00:00",
+  "2026-07-24 12:00:00Z",
+  "2026-07-24t12:00:00Z",
+] as const;
+const ACCEPTED_INSTANT_VALUES = ["2026-07-24T12:00:00Z", "2026-07-24T12:00:00.123456Z"] as const;
+const INSTANT_PATTERN_CASES: PatternCases = {
+  rejects: REJECTED_INSTANT_VALUES,
+  accepts: ACCEPTED_INSTANT_VALUES,
+};
+
+/**
+ * Negative (and positive) coverage for EVERY `pattern` in the schema, keyed by
+ * the same walk path `walkSchemaNodes` produces. Keys are asserted to be exactly
+ * the schema's pattern-bearing nodes, so this table cannot silently fall behind.
+ */
+const PATTERN_NEGATIVE_CASES: Record<string, PatternCases> = {
+  "#/$defs/sha256Digest": {
+    rejects: [
+      "",
+      "not-a-hash",
+      "sha256:",
+      `sha256:${"a".repeat(63)}`, // one nibble short
+      `sha256:${"a".repeat(65)}`, // one nibble long
+      `sha256:${"g".repeat(64)}`, // right length, not hex
+      `sha256:${"A".repeat(64)}`, // uppercase hex is not the canonical form
+      "a".repeat(64), // no algorithm prefix
+      `sha1:${"a".repeat(64)}`, // wrong algorithm prefix
+      ` sha256:${"a".repeat(64)}`,
+      `sha256:${"a".repeat(64)} `,
+      `sha256:${"a".repeat(64)}\n`,
+    ],
+    accepts: [
+      `sha256:${"a".repeat(64)}`,
+      `sha256:${"0123456789abcdef".repeat(4)}`,
+      String(example.manifestHash),
+    ],
+  },
+  "#/$defs/revisionId": {
+    rejects: [
+      "",
+      "a", // shorter than the two-character floor
+      "_leading-underscore",
+      "-leading-hyphen",
+      ".leading-dot",
+      "Uppercase-Revision",
+      "market/calendar", // path separator
+      "../market-calendar", // traversal
+      "market calendar", // whitespace
+      "market:calendar", // colon belongs to signatureKeyId, not here
+      "market-calendar!",
+      "a".repeat(129),
+    ],
+    accepts: [
+      "a1",
+      "tw-market-calendar.2026.1",
+      String(example.marketCalendarRevision),
+      String(example.licenseClass),
+    ],
+  },
+  "#/$defs/factRevisionId": {
+    rejects: [
+      "",
+      "sf_",
+      "sf_abc",
+      "sf_abcdefg", // one character short of the 8-character body
+      "fm_abcdefgh", // manifest prefix, not a fact id
+      "rights_abcdefgh",
+      "SF_abcdefgh",
+      "sf_ABCDEFGH",
+      "sf__bcdefghi", // body may not open with an underscore
+      "sf_abc/defgh", // path separator
+      "../../etc/passwd", // the "id became a path" case
+      "/var/data/sf_abcdefgh",
+      "sf_abc defgh", // whitespace
+      "sf_abcdefgh!",
+      `sf_${"a".repeat(129)}`,
+    ],
+    accepts: [
+      "sf_abcdefgh",
+      "sf_tw.2026-07-24.twse.0001",
+      String((example.interactionFactRevisionIds as string[])[0]),
+    ],
+  },
+  "#/properties/manifestId": {
+    rejects: [
+      "",
+      "fm_",
+      "fm_abcdefg", // one character short of the 8-character body
+      "sf_abcdefgh", // fact prefix, not a manifest id
+      "FM_abcdefgh",
+      "fm__bcdefghi",
+      "fm_abc/defgh",
+      "../fm_abcdefgh",
+      "fm_abc defgh",
+      "fm_abcdefgh!",
+      `fm_${"a".repeat(129)}`,
+    ],
+    accepts: ["fm_abcdefgh", "fm_tw.2026-07-24.0001", String(example.manifestId)],
+  },
+  "#/properties/signatureKeyId": {
+    rejects: [
+      "",
+      "key", // shorter than the four-character floor
+      "-key1",
+      "_key1",
+      ":key1",
+      "KEY-2026",
+      "keys/2026", // path separator
+      "/var/keys/id_ed25519", // a key FILE is not a key reference
+      "key 2026", // whitespace
+      "key@2026",
+      "a".repeat(129),
+    ],
+    accepts: ["key1", "panshi-seal-2026.1", "panshi:seal:1", String(example.signatureKeyId)],
+  },
+  "#/properties/marketSessionId": {
+    rejects: [
+      "",
+      "mkts_",
+      "mkts_abcdefg",
+      "mkt_abcdefgh",
+      "MKTS_abcdefgh",
+      "mkts__bcdefghi",
+      "mkts_abc/defgh",
+      "mkts_abc defgh",
+      "mkts_abcdefgh!",
+    ],
+    accepts: ["mkts_abcdefgh", "mkts_tw.2026-07-24.regular", String(example.marketSessionId)],
+  },
+  "#/properties/rightsManifestId": {
+    rejects: [
+      "",
+      "rights_",
+      "rights_abcdefg",
+      "right_abcdefgh",
+      "RIGHTS_abcdefgh",
+      "rights__bcdefghi",
+      "rights_abc/defgh",
+      "rights_abc defgh",
+      "rights_abcdefgh!",
+    ],
+    accepts: ["rights_abcdefgh", "rights_tw.2026-07-24.0001", String(example.rightsManifestId)],
+  },
+  "#/properties/permittedPurposes/items": {
+    rejects: [
+      "",
+      "ab", // shorter than the three-character floor
+      "BADPURPOSE!!",
+      "Editorial",
+      "market-outcome", // hyphen is not in the purpose alphabet
+      "market.outcome",
+      "market/outcome",
+      "market outcome",
+      "1outcome", // must open with a letter
+      "_outcome",
+      "outcome!",
+      `a${"b".repeat(64)}`,
+    ],
+    accepts: ["abc", "market_outcome", String((example.permittedPurposes as string[])[0])],
+  },
+  "#/properties/sealedAt": INSTANT_PATTERN_CASES,
+  "#/properties/interactionCutoffAt": INSTANT_PATTERN_CASES,
+  "#/properties/evidenceCutoffAt": INSTANT_PATTERN_CASES,
+  "#/properties/rightsValidFrom": INSTANT_PATTERN_CASES,
+  "#/properties/rightsValidUntil/anyOf/1": INSTANT_PATTERN_CASES,
+  "#/properties/marketDateTaipei": {
+    rejects: ["", " ", "yesterday-ish", "not-a-date", "2026-7-4", "2026/07/24", "26-07-24", "2026-07-24T00:00:00Z"],
+    accepts: ["2026-07-24", String(example.marketDateTaipei)],
+  },
+  // A representative slice only: the dedicated objectUri tests further down carry
+  // the full enumeration (userinfo, IPv6 literals, trailing dot, every
+  // special-use label). This entry exists so the registry stays complete and so
+  // the relaxation proof below covers objectUri too.
+  "#/properties/objectUri": {
+    rejects: [
+      "",
+      "http://panshi.nomadsustaintech.com/bundle.json",
+      "file:///var/data/bundle.json",
+      "https://panshi.nomadsustaintech.com/bundle.json?token=abc",
+      "https://panshi.nomadsustaintech.com/bundle.json#frag",
+      "https://user:pw@panshi.nomadsustaintech.com/bundle.json",
+      "https://panshi.nomadsustaintech.com/../secret.json",
+      "https://192.168.1.5/bundle.json",
+      "https://panshi.local/bundle.json",
+      "https://intranet/bundle.json",
+    ],
+    accepts: [
+      "https://nomadsustaintech.com/bundle.json",
+      "https://panshi.nomadsustaintech.com:8443/v1/bundle.json",
+      String(example.objectUri),
+    ],
+  },
+};
+
+/** Every node in the schema that carries a `pattern`, by walk path. */
+function patternNodePaths(root: JsonSchema): string[] {
+  return walkSchemaNodes(root)
+    .filter(({ node }) => typeof node.pattern === "string")
+    .map(({ path }) => path)
+    .sort();
+}
+
+/**
+ * The registry key a `->`-joined resolved walk path belongs to: the last hop is
+ * where the pattern actually lives, e.g.
+ * `#/properties/manifestHash->#/$defs/sha256Digest` -> `#/$defs/sha256Digest`.
+ */
+function registryKeyFor(resolvedPath: string): string {
+  const arrow = resolvedPath.lastIndexOf("->");
+  return arrow === -1 ? resolvedPath : resolvedPath.slice(arrow + "->".length);
+}
+
+/** Registry drift against the schema, in BOTH directions. Empty means clean. */
+function patternRegistryDriftProblems(root: JsonSchema): string[] {
+  const problems: string[] = [];
+  const inSchema = patternNodePaths(root);
+  if (inSchema.length === 0) {
+    problems.push("#: the schema declares no pattern at all — every N6 check below would be vacuous");
+  }
+  const registered = Object.keys(PATTERN_NEGATIVE_CASES);
+  for (const path of inSchema) {
+    if (!registered.includes(path)) problems.push(`${path}: pattern has no registered negative coverage`);
+  }
+  for (const path of [...registered].sort()) {
+    if (!inSchema.includes(path)) problems.push(`${path}: registered pattern no longer exists in the schema`);
+  }
+  return problems;
+}
+
+/** Pattern-level verdicts: each registered regex against its own bad/good values. */
+function patternCaseProblems(root: JsonSchema): string[] {
+  const problems: string[] = [];
+  for (const [path, cases] of Object.entries(PATTERN_NEGATIVE_CASES)) {
+    let node: JsonSchema;
+    try {
+      node = resolveRef(path, root);
+    } catch {
+      problems.push(`${path}: registered path no longer resolves to a schema node`);
+      continue;
+    }
+    const raw = node.pattern;
+    if (typeof raw !== "string") {
+      problems.push(`${path}: no pattern left to assert — the constraint was dropped`);
+      continue;
+    }
+    let regex: RegExp;
+    try {
+      regex = new RegExp(raw, "u");
+    } catch {
+      problems.push(`${path}: pattern is not a valid unicode regular expression`);
+      continue;
+    }
+    if (cases.rejects.length === 0) problems.push(`${path}: registered with no rejected value`);
+    if (cases.accepts.length === 0) problems.push(`${path}: registered with no accepted value`);
+    for (const bad of cases.rejects) {
+      if (regex.test(bad)) {
+        problems.push(`${path}: pattern ${raw} ACCEPTS ${JSON.stringify(bad)}, which it must reject`);
+      }
+    }
+    for (const good of cases.accepts) {
+      if (!regex.test(good)) {
+        problems.push(`${path}: pattern ${raw} REJECTS ${JSON.stringify(good)}, which it must accept`);
+      }
+    }
+  }
+  return problems;
+}
+
+type PatternUseSite = { field: string; key: string; atItems: boolean };
+
+/**
+ * Where each pattern actually bites in the envelope — refs followed, so a
+ * `$defs` pattern is attributed to every top-level field that reaches it.
+ * `atItems` distinguishes a pattern on the field's own value from one on its
+ * array items, which decides how the probe value is injected.
+ */
+function patternUseSites(root: JsonSchema): PatternUseSite[] {
+  const sites: PatternUseSite[] = [];
+  const properties = (root.properties as Record<string, JsonSchema> | undefined) ?? {};
+  for (const [field, sub] of Object.entries(properties)) {
+    for (const { path, node } of walkSchemaNodesResolving(sub, root, `#/properties/${field}`)) {
+      if (typeof node.pattern !== "string") continue;
+      sites.push({ field, key: registryKeyFor(path), atItems: /\/items(?:\/|->|$)/.test(path) });
+    }
+  }
+  return sites;
+}
+
+/**
+ * Full-envelope verdicts for every registered pattern at every field that
+ * reaches it. This is the half that also catches an unhooked `$ref`: a pattern
+ * no field reaches is reported, and a bad value the envelope still accepts is
+ * reported by field name. `onlyKey` narrows the work for the proofs below.
+ */
+function patternWiringProblems(root: JsonSchema, onlyKey?: string): string[] {
+  const problems: string[] = [];
+  const sites = patternUseSites(root).filter((site) => onlyKey === undefined || site.key === onlyKey);
+  for (const key of Object.keys(PATTERN_NEGATIVE_CASES)) {
+    if (onlyKey !== undefined && key !== onlyKey) continue;
+    if (!sites.some((site) => site.key === key)) {
+      problems.push(`${key}: no envelope field reaches this pattern — the $ref was unhooked, or the field is gone`);
+    }
+  }
+  for (const { field, key, atItems } of sites) {
+    const cases = PATTERN_NEGATIVE_CASES[key];
+    if (!cases) {
+      problems.push(`#/properties/${field}->${key}: reachable pattern with no registered negative coverage`);
+      continue;
+    }
+    const inject = (value: string): JsonValue => (atItems ? [value] : value);
+    for (const bad of cases.rejects) {
+      if (errorsForAgainst(root, withField(field, inject(bad))).length === 0) {
+        problems.push(`${field}=${JSON.stringify(inject(bad))} was ACCEPTED by full-envelope validation (${key})`);
+      }
+    }
+    for (const good of cases.accepts) {
+      const errors = errorsForAgainst(root, withField(field, inject(good)));
+      if (errors.length > 0) {
+        problems.push(
+          `${field}=${JSON.stringify(inject(good))} was REJECTED by full-envelope validation (${key}):` +
+            ` ${errors.join("; ")}`,
+        );
+      }
+    }
+  }
+  return problems;
+}
+
+test("N6: the negative-case registry covers exactly the schema's patterns (drift fails both ways)", () => {
+  assert.deepEqual(
+    patternRegistryDriftProblems(schema),
+    [],
+    "a pattern gained or lost negative coverage: an unregistered pattern can be relaxed unnoticed, and a" +
+      " registered one that vanished means a constraint was dropped.",
+  );
+});
+
+test("N6: every registered pattern rejects its malformed values and accepts its well-formed ones", () => {
+  assert.deepEqual(
+    patternCaseProblems(schema),
+    [],
+    "a pattern no longer draws the line the contract claims it draws — the message above names the node.",
+  );
+});
+
+test("N6: the same verdicts hold through full-envelope validation at every field that reaches the pattern", () => {
+  // The second half of the guard: pattern-level assertions alone stay green if a
+  // `$ref` is unhooked, because the $def would still hold its pattern while no
+  // field is constrained by it any more.
+  assert.deepEqual(
+    patternWiringProblems(schema),
+    [],
+    "a registered pattern is either unreachable from the envelope or fails to bite on a real envelope value.",
+  );
+});
+
+test("N6: relaxing ANY registered pattern to `^.*$` FAILS the guard and names the node (regression proof)", () => {
+  // The exact reviewer bypass: with these patterns replaced by `^.*$` the whole
+  // suite — the ajv oracle included — stayed green.
+  for (const path of Object.keys(PATTERN_NEGATIVE_CASES)) {
+    const relaxed = cloneSchema();
+    resolveRef(path, relaxed).pattern = "^.*$";
+    const caseProblems = patternCaseProblems(relaxed);
+    assert.ok(
+      caseProblems.some((problem) => problem.startsWith(`${path}:`) && problem.includes("ACCEPTS")),
+      `relaxing ${path} to ^.*$ produced no failure naming it; got ${JSON.stringify(caseProblems)}`,
+    );
+    // And it is not merely an opinion about the schema text: some real envelope
+    // value the contract must refuse is now accepted end to end.
+    const wiringProblems = patternWiringProblems(relaxed, path);
+    assert.ok(
+      wiringProblems.some((problem) => problem.includes("ACCEPTED by full-envelope validation")),
+      `relaxing ${path} to ^.*$ left full-envelope validation green; got ${JSON.stringify(wiringProblems)}`,
+    );
+  }
+});
+
+test("N6: deleting a pattern, or adding one with no coverage, FAILS the registry check", () => {
+  for (const path of ["#/$defs/sha256Digest", "#/$defs/factRevisionId", "#/properties/permittedPurposes/items"]) {
+    const stripped = cloneSchema();
+    delete resolveRef(path, stripped).pattern;
+    assert.ok(
+      patternRegistryDriftProblems(stripped).some(
+        (problem) => problem.startsWith(`${path}:`) && problem.includes("no longer exists"),
+      ),
+      `deleting the pattern at ${path} was not reported as a dropped constraint`,
+    );
+    assert.ok(
+      patternCaseProblems(stripped).some(
+        (problem) => problem.startsWith(`${path}:`) && problem.includes("constraint was dropped"),
+      ),
+      `deleting the pattern at ${path} left the case check green`,
+    );
+  }
+  // The other direction: a brand-new pattern nobody wrote negative cases for.
+  const injected = cloneSchema();
+  (injected.properties as Record<string, JsonSchema>).operatorId = { type: "string", pattern: "^op_[a-z]+$" };
+  assert.ok(
+    patternRegistryDriftProblems(injected).some(
+      (problem) => problem.startsWith("#/properties/operatorId:") && problem.includes("no registered negative"),
+    ),
+    "a new pattern with no negative coverage was not reported",
+  );
+});
+
+test("N6: unhooking a $ref FAILS even though the $def keeps its pattern (regression proof)", () => {
+  // A widened pattern is only one way to lose the constraint. The other is to
+  // leave `$defs/factRevisionId` intact and stop pointing at it, which the
+  // pattern-level check alone cannot see.
+  const unhooked = cloneSchema();
+  const properties = unhooked.properties as Record<string, JsonSchema>;
+  for (const field of ["interactionFactRevisionIds", "outcomeEvidenceRevisionIds"]) {
+    properties[field].items = { type: "string" };
+  }
+  assert.equal(patternCaseProblems(unhooked).length, 0, "the $def itself is untouched, so this check stays quiet");
+  const problems = patternWiringProblems(unhooked);
+  assert.ok(
+    problems.some(
+      (problem) => problem.startsWith("#/$defs/factRevisionId:") && problem.includes("no envelope field reaches"),
+    ),
+    `an unreachable fact-revision pattern was not reported; got ${JSON.stringify(problems)}`,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// N7 — envelope verdicts the HAND-ROLLED validator owes, oracle or no oracle
+//
+// The reviewer's second finding: `permittedPurposes`' item pattern, the
+// `permittedPurposes: []` rejection and the unknown-extra-field rejection were
+// asserted ONLY inside the opportunistic oracle test. Deleting
+// `permittedPurposes.items.pattern` and setting `minItems` to 0 therefore left
+// the suite at 34 pass / 1 skipped whenever the (undeclared, transitive) ajv
+// copy was absent. contracts/fact-manifest/README.md promises the oracle is a
+// bonus and never a premise, and for those cases the promise was not true.
+//
+// The fix is structural rather than three extra assertions: this table is the
+// single source of envelope verdicts, asserted here by the hand-rolled validator
+// and RE-USED by the oracle test below. A case can no longer exist in the oracle
+// alone, so this drift cannot come back.
+// ---------------------------------------------------------------------------
+
+const EMPTY_OUTCOME_ENVELOPE: Record<string, JsonValue> = {
+  ...example,
+  outcomeEvidenceRevisionIds: [],
+  outcomeEvidenceSetDigest: EMPTY_SET_DIGEST,
+};
+
+const ENVELOPE_VERDICT_CASES: Array<readonly [string, Record<string, JsonValue>, boolean]> = [
+  ["the illustrative example", example, true],
+  ["rightsValidUntil: null", withField("rightsValidUntil", null), true],
+  ["empty outcome allowlist with the empty-set digest", EMPTY_OUTCOME_ENVELOPE, true],
+  ['sealedAt: ""', withField("sealedAt", ""), false],
+  ['sealedAt: "yesterday-ish"', withField("sealedAt", "yesterday-ish"), false],
+  ["sealedAt with a +08:00 offset", withField("sealedAt", "2026-07-24T20:00:00+08:00"), false],
+  ['rightsValidUntil: ""', withField("rightsValidUntil", ""), false],
+  ["marketDateTaipei carrying an instant", withField("marketDateTaipei", "2026-07-24T00:00:00Z"), false],
+  ['permittedPurposes: ["BADPURPOSE!!"]', withField("permittedPurposes", ["BADPURPOSE!!"]), false],
+  ["permittedPurposes: []", withField("permittedPurposes", []), false],
+  ["interactionFactRevisionIds: []", withField("interactionFactRevisionIds", []), false],
+  ["interactionFactSetDigest = empty-set digest", withField("interactionFactSetDigest", EMPTY_SET_DIGEST), false],
+  [
+    "outcome digest forged over an empty allowlist",
+    { ...EMPTY_OUTCOME_ENVELOPE, outcomeEvidenceSetDigest: `sha256:${"a".repeat(64)}` },
+    false,
+  ],
+  [
+    "empty-set digest with a non-empty outcome allowlist",
+    withField("outcomeEvidenceSetDigest", EMPTY_SET_DIGEST),
+    false,
+  ],
+  ["objectUri over plain http", withField("objectUri", "http://panshi.nomadsustaintech.com/bundle.json"), false],
+  ["objectUri with path traversal", withField("objectUri", "https://panshi.nomadsustaintech.com/../x.json"), false],
+  ['modeDomain: "current"', withField("modeDomain", "current"), false],
+  ["an unknown extra field", { ...example, extraField: "x" }, false],
+  // The id/digest shapes N6 registers, restated at envelope level so the oracle
+  // cross-checks them too rather than only the hand-rolled validator.
+  ['manifestHash: "not-a-hash"', withField("manifestHash", "not-a-hash"), false],
+  ['manifestId: "fm_"', withField("manifestId", "fm_"), false],
+  ['signatureKeyId: "KEY-2026"', withField("signatureKeyId", "KEY-2026"), false],
+  [
+    'interactionFactRevisionIds: ["../../etc/passwd"]',
+    withField("interactionFactRevisionIds", ["../../etc/passwd"]),
+    false,
+  ],
+  ['marketCalendarRevision: "market/calendar"', withField("marketCalendarRevision", "market/calendar"), false],
+];
+
+test("N7: the hand-rolled validator alone returns every documented envelope verdict (no oracle involved)", () => {
+  const disagreements = ENVELOPE_VERDICT_CASES.filter(
+    ([, envelope, expected]) => (errorsFor(envelope).length === 0) !== expected,
+  ).map(([label, envelope, expected]) => `${label}: expected ${expected ? "valid" : "invalid"}, errors=${
+    JSON.stringify(errorsFor(envelope))
+  }`);
+  assert.deepEqual(
+    disagreements,
+    [],
+    "an envelope verdict the contract owes is not enforced by the zero-dependency validator, so it would be lost" +
+      " the moment the opportunistic ajv oracle is not resolvable.",
+  );
+});
+
+// ---------------------------------------------------------------------------
 // opportunistic oracle — cross-check against a real ajv 2020-12, IF one happens
 // to be on disk. package.json declares no ajv, so any copy present is an
 // undeclared transitive dependency (remotion -> webpack -> schema-utils hoists
@@ -1265,33 +1806,9 @@ test("oracle (opportunistic): a real ajv 2020-12 agrees with this file's hand-ro
   t.diagnostic(`oracle: ajv ${oracle.version} at ${oracle.modulePath}`);
   const validateWithAjv = oracle.compile(schema);
 
-  const emptyOutcome: Record<string, JsonValue> = {
-    ...example,
-    outcomeEvidenceRevisionIds: [],
-    outcomeEvidenceSetDigest: EMPTY_SET_DIGEST,
-  };
-  const cases: Array<readonly [string, Record<string, JsonValue>, boolean]> = [
-    ["the illustrative example", example, true],
-    ["rightsValidUntil: null", withField("rightsValidUntil", null), true],
-    ["empty outcome allowlist with the empty-set digest", emptyOutcome, true],
-    ["sealedAt: \"\"", withField("sealedAt", ""), false],
-    ["sealedAt: \"yesterday-ish\"", withField("sealedAt", "yesterday-ish"), false],
-    ["sealedAt with a +08:00 offset", withField("sealedAt", "2026-07-24T20:00:00+08:00"), false],
-    ["rightsValidUntil: \"\"", withField("rightsValidUntil", ""), false],
-    ["marketDateTaipei carrying an instant", withField("marketDateTaipei", "2026-07-24T00:00:00Z"), false],
-    ["permittedPurposes: [\"BADPURPOSE!!\"]", withField("permittedPurposes", ["BADPURPOSE!!"]), false],
-    ["permittedPurposes: []", withField("permittedPurposes", []), false],
-    ["interactionFactRevisionIds: []", withField("interactionFactRevisionIds", []), false],
-    ["interactionFactSetDigest = empty-set digest", withField("interactionFactSetDigest", EMPTY_SET_DIGEST), false],
-    ["outcome digest forged over an empty allowlist", { ...emptyOutcome, outcomeEvidenceSetDigest: `sha256:${"a".repeat(64)}` }, false],
-    ["empty-set digest with a non-empty outcome allowlist", withField("outcomeEvidenceSetDigest", EMPTY_SET_DIGEST), false],
-    ["objectUri over plain http", withField("objectUri", "http://panshi.nomadsustaintech.com/bundle.json"), false],
-    ["objectUri with path traversal", withField("objectUri", "https://panshi.nomadsustaintech.com/../x.json"), false],
-    ["modeDomain: \"current\"", withField("modeDomain", "current"), false],
-    ["an unknown extra field", { ...example, extraField: "x" }, false],
-  ];
-
-  for (const [label, envelope, expected] of cases) {
+  // Same table N7 asserts against the hand-rolled validator, deliberately not a
+  // second private list: a verdict must never live in the oracle alone.
+  for (const [label, envelope, expected] of ENVELOPE_VERDICT_CASES) {
     const ajvVerdict = validateWithAjv(envelope);
     const handRolledVerdict = errorsFor(envelope).length === 0;
     assert.equal(ajvVerdict, expected, `ajv disagrees with the documented expectation for ${label}`);

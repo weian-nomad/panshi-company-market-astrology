@@ -548,7 +548,12 @@ function sqlPlaceholders(values: readonly unknown[]) {
  *    `youtube_video_id`/`youtube_url` are never erased, whatever the status,
  *    because they are the only local record of the trade_date -> video mapping.
  *    Erasing them orphans a video that is still on the channel and destroys the
- *    audit trail of a publication that actually happened.
+ *    audit trail of a publication that actually happened. The record (1) exempts
+ *    is wider than that pair for an edition that already left the queue with a
+ *    video: it keeps its whole channel-scoped row, `channel_id`,
+ *    `upload_session_url` and `publish_claim_token` included, for the reason
+ *    spelled out in the third group below. Only a QUEUED edition with a video is
+ *    stripped down to the video pointer alone.
  *
  * Each edition therefore lands in exactly one of four groups:
  *
