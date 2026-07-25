@@ -24,7 +24,14 @@
   今昔反差. Every selected active exact configuration needs at least five D+20
   samples, including at least one positive and one negative case. A required
   「樣本不足」result excludes the stock; five qualified stocks are required or
-  the batch stops.
+  the batch stops. Selection also enforces a second batch-stop condition: the
+  five chosen stocks must span at least three industries and three distinct
+  current-cycle signatures (see `docs/STUDIO.md` line 28); expanding the
+  candidate pool to 200 without satisfying this stops the day's batch the same
+  way. Validation surfaces this as error codes
+  `insufficient-industry-variation` / `insufficient-signature-variation`
+  (`studio/validation.ts:477-479`) — check these before assuming the candidate
+  pool itself was too small.
 - Every stock scene must state the current daily direction and magnitude, the
   exact active configuration, D+20 sample/up/down counts, and a median or
   interquartile result. Preserve mixed and failed historical cases.
