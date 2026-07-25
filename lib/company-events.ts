@@ -1,3 +1,5 @@
+import type { Market } from "@/lib/market-db";
+
 type UnknownRow = Record<string, string>;
 
 type EventItem = {
@@ -25,6 +27,15 @@ const SOURCES = {
   material: "https://openapi.twse.com.tw/v1/opendata/t187ap04_L",
   halts: "https://openapi.twse.com.tw/v1/exchangeReport/TWTAWU",
 } as const;
+
+export const TWSE_EVENTS_SOURCE_PAGE = "https://openapi.twse.com.tw/";
+export const TPEX_EVENTS_SOURCE_PAGE = "https://www.tpex.org.tw/openapi/";
+
+const UNINTEGRATED_EARNINGS_CHECK: CompanyEventCheck["checks"][number] = {
+  label: "法說與財報排程",
+  state: "not-integrated",
+  detail: "法說與財報排程尚未完整覆蓋，仍需回原始公告核對。",
+};
 
 function rocCompactDate(value: string) {
   const digits = String(value || "").replace(/\D/g, "");
@@ -81,8 +92,31 @@ async function fetchRows(url: string, revalidate: number) {
 export async function fetchCompanyEventCheck(
   symbol: string,
   targetDate: string,
+  market: Market,
 ): Promise<CompanyEventCheck> {
   const checkedAt = new Date().toISOString();
+
+  if (market !== "TWSE") {
+    // TPEx（上櫃）公司事件目前尚未接入任何來源：絕不能借用 TWSE-only 的
+    // SOURCES 去查一個上市專屬的資料集後把「查無筆數」誤報成「已核對、無事件」。
+    // 這裡必須在呼叫任何 TWSE fetch 之前就回傳，且永遠不得回 "checked" 或 "found"。
+    return {
+      status: "unavailable",
+      windowDays: 7,
+      items: [],
+      checks: [
+        {
+          label: "官方公司事件",
+          state: "unavailable",
+          detail: "TPEx 上櫃事件（除權息/股東會/重大訊息/暫停交易）尚未接入，本次未核對，請自行至 TPEx 官網確認。",
+        },
+        UNINTEGRATED_EARNINGS_CHECK,
+      ],
+      checkedAt,
+      freshnessNote: "TPEx 上櫃事件來源尚未接入，本次結果不含官方事件新鮮度資訊。",
+    };
+  }
+
   const [dividends, meetings, material, halts] = await Promise.all([
     fetchRows(SOURCES.dividends, 21_600),
     fetchRows(SOURCES.meetings, 21_600),
@@ -162,11 +196,7 @@ export async function fetchCompanyEventCheck(
           ? `在目標日前後 7 天找到 ${items.length} 筆已接入事件。`
           : "在目前接入的官方來源中，未見目標日前後 7 天的除權息、股東會、當期重大訊息或暫停交易。",
     },
-    {
-      label: "法說與財報排程",
-      state: "not-integrated",
-      detail: "法說與財報排程尚未完整覆蓋，仍需回原始公告核對。",
-    },
+    UNINTEGRATED_EARNINGS_CHECK,
   ];
 
   return {

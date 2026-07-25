@@ -14,7 +14,11 @@ import {
 import { TPEX_PRICE_SOURCE_PAGE } from "@/lib/tpex-data";
 import { findCompanyUnified, getPriceHistoryUnified } from "@/lib/market-data";
 import { buildExactConfigurationStudy } from "@/lib/event-study";
-import { fetchCompanyEventCheck } from "@/lib/company-events";
+import {
+  fetchCompanyEventCheck,
+  TPEX_EVENTS_SOURCE_PAGE,
+  TWSE_EVENTS_SOURCE_PAGE,
+} from "@/lib/company-events";
 import type {
   InquiryAnchorKey,
   InquiryHorizon,
@@ -137,7 +141,7 @@ export async function GET(request: Request) {
         missingMonths: history.coverage.missingMonths,
       })
       : null;
-    const companyEvents = await fetchCompanyEventCheck(symbol, tradingSession.effectiveDate);
+    const companyEvents = await fetchCompanyEventCheck(symbol, tradingSession.effectiveDate, row.market);
 
     const payload: InquiryPayload = {
       company: {
@@ -186,7 +190,7 @@ export async function GET(request: Request) {
       sources: {
         price: row.market === "TWSE" ? PRICE_SOURCE_PAGE : TPEX_PRICE_SOURCE_PAGE,
         calendar: HOLIDAY_SOURCE_PAGE,
-        events: "https://openapi.twse.com.tw/",
+        events: row.market === "TWSE" ? TWSE_EVENTS_SOURCE_PAGE : TPEX_EVENTS_SOURCE_PAGE,
         generatedAt: new Date().toISOString(),
       },
     };

@@ -200,6 +200,30 @@ export function isIngestDayDone(
   return true;
 }
 
+/** Whether every calendar date in [fromDate, throughDate] already has a
+ * completed ingest_log entry (`ok` or `no-trading`) for this market — i.e.
+ * the backfill/daily-update cron has genuinely walked the whole range, not
+ * merely reached some more-recent date. Missing dates and `error` rows both
+ * count as NOT complete (fail-closed): a stretch the ledger never recorded
+ * is exactly the kind of unbackfilled deep history this guards against.
+ * Deliberately ignores `daily_prices` entirely — a request-time live-fetch
+ * can populate that table without ever calling `markIngestDay`, so presence
+ * of cached rows is not proof the cron actually covered a range. */
+export function isIngestRangeComplete(market: Market, fromDate: string, throughDate: string): boolean {
+  if (fromDate > throughDate) return true;
+  const conn = getMarketDb();
+  const row = conn
+    .prepare(
+      `SELECT COUNT(*) as n FROM ingest_log
+       WHERE market = ? AND date >= ? AND date <= ? AND status IN ('ok', 'no-trading')`,
+    )
+    .get(market, fromDate, throughDate) as { n: number };
+  const fromMs = new Date(`${fromDate}T00:00:00Z`).getTime();
+  const throughMs = new Date(`${throughDate}T00:00:00Z`).getTime();
+  const expectedDays = Math.round((throughMs - fromMs) / 86_400_000) + 1;
+  return row.n >= expectedDays;
+}
+
 export function getIngestCoverage(
   market: Market,
   throughDate: string,

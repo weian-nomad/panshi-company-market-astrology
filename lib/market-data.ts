@@ -6,6 +6,7 @@ import {
   findCompanyInDb,
   getCachedPriceBars,
   getLatestCachedDate,
+  isIngestRangeComplete,
   upsertDailyPrices,
   type CompanyRow,
   type Market,
@@ -119,15 +120,34 @@ export async function getPriceHistoryUnified(
       }
     }
   })();
-  const timedOut = await Promise.race([
-    gapFillWork.then(() => false),
-    new Promise<boolean>((resolve) => setTimeout(() => resolve(true), GAPFILL_DEADLINE_MS)),
-  ]);
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut: boolean;
+  try {
+    timedOut = await Promise.race([
+      gapFillWork.then(() => false),
+      new Promise<boolean>((resolve) => {
+        deadlineTimer = setTimeout(() => resolve(true), GAPFILL_DEADLINE_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(deadlineTimer);
+  }
   if (timedOut) liveFetchFailed = true;
   if (gapDates.length > 0) cached = getCachedPriceBars(symbol, fromDate);
 
   const bars = cached;
-  const deepGapUncovered = allGapDates.length > gapDates.length && !latestCached;
+  // Fail-closed deep-history check: the live gap-fill above only ever
+  // touches the most recent `gapDates` (at most MAX_LIVE_GAPFILL_DAYS days) —
+  // everything older than that, all the way back to `fromDate`, is only ever
+  // populated by the backfill/daily-update cron jobs via `markIngestDay`.
+  // `latestCached >= fromDate` alone (the old check) is not sufficient proof
+  // of completeness: a symbol can have one recent cached day yet still have
+  // months of history between `fromDate` and that day that were never
+  // actually backfilled. The ingest ledger is the one source that reflects
+  // whether the cron genuinely walked that whole range, so consult it
+  // instead of inferring completeness from cached-row presence alone.
+  const deepRangeEnd = gapDates.length > 0 ? addDaysIso(gapDates[0], -1) : today;
+  const deepGapUncovered = fromDate <= deepRangeEnd && !isIngestRangeComplete(market, fromDate, deepRangeEnd);
 
   return {
     bars,

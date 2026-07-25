@@ -186,6 +186,22 @@ function EvidenceCases({ payload }: { payload: InquiryPayload }) {
   );
 }
 
+// Exported (unlike the file's other presentational subcomponents) so it can
+// be unit-tested directly: it is the only piece of this workbench that has
+// to prove a TPEx "unavailable" caveat (from lib/company-events.ts) actually
+// reaches the DOM instead of being dropped or relabelled on the way there.
+export function EventChecksList({ checks }: { checks: InquiryPayload["events"]["checks"] }) {
+  return (
+    <div className="inquiry-checks">
+      {checks.map((check) => (
+        <div key={check.label} data-state={check.state}>
+          <b>{check.label}</b><p>{check.detail}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function SavedInquiryHistory({
   items,
   onRestore,
@@ -679,13 +695,7 @@ export function InquiryWorkbench({
                       ))}
                     </div>
                   ) : null}
-                  <div className="inquiry-checks">
-                    {result.events.checks.map((check) => (
-                      <div key={check.label} data-state={check.state}>
-                        <b>{check.label}</b><p>{check.detail}</p>
-                      </div>
-                    ))}
-                  </div>
+                  <EventChecksList checks={result.events.checks} />
                   <p className="inquiry-source-links">
                     <a href={result.sources.events} target="_blank" rel="noreferrer">公司事件來源 ↗</a>
                     <a href={result.sources.calendar} target="_blank" rel="noreferrer">開休市來源 ↗</a>
