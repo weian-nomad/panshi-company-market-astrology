@@ -41,6 +41,7 @@ curl --fail http://127.0.0.1:3000/api/health
 
 - `MARKET_DB_PATH` 指到的 `.db` 檔案必須是**掛載 volume**、不能只存在 image 裡（容器重建/替換不能丟資料，回填要花約一小時，不该每次部署重跑）。
 - 同一個 SQLite 另保存匿名查詢額度、180 天請求帳本與不含使用者識別的問題目錄；備份與檔案權限要把它當成營運資料，不得提交到 repository。
+- 本機跑過 App 或回填腳本後 `data/*.db*` 會存在，那是開發機狀態：`next.config.ts` 的 `WEB_TRACE_EXCLUDES` 把它排除在 output file tracing 之外，否則 route trace 會把它複製進 `.next/standalone/` 而讓 `npm test` 整組紅。`scripts/assert-standalone-clean.mjs` 是最後一道防線（`.db*`/`.env*`/私鑰/憑證進 artifact 就 fail），反向測試在 `tests/standalone-guard.test.ts`；要讓 build 通過就修 trace 排除，**不要**放寬那個 guard。
 - 一次性回填：`npm run backfill:market`（可重複執行，已完成的 (market, date) 會跳過，中斷後重跑會從斷點繼續）。
 - 每日增量：`npm run update:market`（沿 ingest ledger 分批追上最新交易日，並修復近期缺口；跑在 daily cron/systemd timer）。
 - 兩支 script 都跑在 Next.js bundler 之外（純 Node ESM），import 用 `node --import ./scripts/register-path-alias.mjs <script>`（處理 `@/` alias 與 JSON import-attribute）。

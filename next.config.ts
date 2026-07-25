@@ -4,6 +4,20 @@ import { APP_BASE_PATH } from "./lib/app-config.ts";
 const WEB_TRACE_EXCLUDES = [
   ".agents/**/*",
   ".env*",
+  // Local SQLite caches, same category as .env*: developer machine state that
+  // must never enter the image. MARKET_DB_PATH / STUDIO_DB_PATH default under
+  // data/, so anyone who has run the app or a backfill script has these on
+  // disk, and route traces pull them in (lib/market-db.ts resolves the default
+  // path from a string literal). Production mounts these as a volume
+  // (docs/deployment.md) and scripts/assert-standalone-clean.mjs hard-fails on
+  // any *.db* in the artifact — without these excludes a local cache turns
+  // every `npm test` red at the standalone guard.
+  "*.db",
+  "*.db-shm",
+  "*.db-wal",
+  "data/*.db",
+  "data/*.db-shm",
+  "data/*.db-wal",
   "deploy/**/*",
   "docs/**/*",
   "node_modules/.cache/**/*",

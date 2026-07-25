@@ -60,7 +60,17 @@ while (stack.length) {
 }
 
 if (forbiddenFiles.length) {
-  throw new Error(`Standalone output contains forbidden runtime files: ${forbiddenFiles.join(", ")}`);
+  throw new Error(
+    [
+      `Standalone output contains forbidden runtime files: ${forbiddenFiles.join(", ")}`,
+      "This guard keeps env files, private keys/certificates, and SQLite caches out of the container",
+      "image; it is intentionally strict and must not be relaxed. Two different causes look identical",
+      "here: (a) the file genuinely belongs to the app and the deployment contract is wrong, or",
+      "(b) it is local developer state (e.g. data/panshi-market.db left by a backfill run) that Next's",
+      "output file tracing copied in. For (b) the fix is WEB_TRACE_EXCLUDES in next.config.ts, so the",
+      "file never enters the artifact — not loosening the pattern above.",
+    ].join("\n"),
+  );
 }
 if (forbiddenBundleMarkers.length) {
   throw new Error(
