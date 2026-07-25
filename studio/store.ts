@@ -44,6 +44,34 @@ export type StoredEdition = {
   publishAttempts: number;
   publishRetryAt: string | null;
   publishClaimToken: string | null;
+  /**
+   * Set when a YouTube OAuth revocation invalidated the channel this edition
+   * was bound to. The first revocation wins, so the timestamp records when the
+   * grant behind this row was withdrawn. This marker is not always the only
+   * field revocation writes: what else it touches depends on which of the four
+   * branches in `deleteYouTubeAuthorizedData` the row falls into.
+   *
+   * - Queued (`PENDING_PUBLISH_STATUSES`) with no video: the marker, plus
+   *   `status` = `quarantined`, a replacement `error`, and all ten
+   *   channel-scoped columns cleared.
+   * - Queued with a video: the same, except `youtubeVideoId`/`youtubeUrl`
+   *   survive — the other eight channel-scoped columns are cleared.
+   * - Outside the queue with a video: the marker really is the only field
+   *   written. No channel-scoped column is cleared — `uploadSessionUrl`,
+   *   `uploadSize` and `publishClaimToken` included — and `status`/`error` keep
+   *   whatever the publication outcome left there. A row that exhausted its
+   *   retries after the upload body finished therefore keeps a live resumable
+   *   session URL and upload size, because `setEditionPublishRetry` clears only
+   *   `publish_retry_at` and `publish_claim_token` on that path.
+   * - Outside the queue with no video: the marker, plus every channel-scoped
+   *   column cleared; `status` and `error` are left alone. A row holding no
+   *   channel-scoped value at all is skipped by that branch's
+   *   `HOLDS_CHANNEL_SCOPED_DATA` guard, so it keeps a null marker.
+   *
+   * Regeneration clears it, because the resulting edition is bound to nothing
+   * yet.
+   */
+  channelRevokedAt: string | null;
   error: string | null;
   createdAt: string;
   updatedAt: string;
@@ -74,6 +102,7 @@ type EditionRow = {
   publish_attempt_count: number;
   publish_retry_at: string | null;
   publish_claim_token: string | null;
+  channel_revoked_at: string | null;
   error: string | null;
   created_at: string;
   updated_at: string;
@@ -141,6 +170,7 @@ function migrateStudioEditions(db: DatabaseSync) {
     ["visibility_override", "ALTER TABLE studio_editions ADD COLUMN visibility_override TEXT"],
     ["requested_visibility", "ALTER TABLE studio_editions ADD COLUMN requested_visibility TEXT"],
     ["actual_visibility", "ALTER TABLE studio_editions ADD COLUMN actual_visibility TEXT"],
+    ["channel_revoked_at", "ALTER TABLE studio_editions ADD COLUMN channel_revoked_at TEXT"],
   ] as const;
   for (const [column, statement] of migrations) {
     if (!columns.has(column)) db.exec(statement);
@@ -192,6 +222,7 @@ export function getStudioDb() {
       publish_attempt_count INTEGER NOT NULL DEFAULT 0,
       publish_retry_at TEXT,
       publish_claim_token TEXT,
+      channel_revoked_at TEXT,
       error TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -261,6 +292,7 @@ function mapEdition(row: EditionRow): StoredEdition {
     publishAttempts: Number(row.publish_attempt_count || 0),
     publishRetryAt: row.publish_retry_at,
     publishClaimToken: row.publish_claim_token,
+    channelRevokedAt: row.channel_revoked_at,
     error: row.error,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -287,7 +319,8 @@ type EditionPublishRuntimeFields =
   | "uploadSize"
   | "publishAttempts"
   | "publishRetryAt"
-  | "publishClaimToken";
+  | "publishClaimToken"
+  | "channelRevokedAt";
 
 /**
  * Generation may repair a local drafting/render failure, but it must never
@@ -358,6 +391,10 @@ export function saveEdition(
        publish_attempt_count = 0,
        publish_retry_at = NULL,
        publish_claim_token = NULL,
+       -- A regenerated edition is a fresh, unpublished one: it is bound to no
+       -- channel yet, so a marker left by an earlier revocation must not
+       -- survive and make operators read the new row as revoked.
+       channel_revoked_at = NULL,
        error = excluded.error,
        updated_at = excluded.updated_at`,
     ).run(
@@ -438,34 +475,196 @@ export function updateEditionPublishingControls(input: {
 }
 
 /**
+ * Editions automatic publication has not finished with yet. This is the only
+ * status list revocation enumerates; every other status is reached through the
+ * complement (`status NOT IN (...)`), so a status added later cannot silently
+ * escape the cleanup the way `quarantined` and `drafting` once did.
+ */
+const PENDING_PUBLISH_STATUSES = ["ready", "approved", "uploading", "publish_retry"] as const;
+
+/**
+ * Columns that exist only because a specific authorized channel was in play.
+ * Revocation either nulls all of them or, for an edition that references a real
+ * uploaded video, none of them.
+ */
+const CHANNEL_SCOPED_COLUMNS = [
+  "channel_id",
+  "visibility_override",
+  "requested_visibility",
+  "actual_visibility",
+  "youtube_video_id",
+  "youtube_url",
+  "upload_session_url",
+  "upload_size",
+  "publish_retry_at",
+  "publish_claim_token",
+] as const;
+
+/**
+ * The pointer to a video that really exists on the channel. Written as soon as
+ * the upload body finishes (`setEditionUploadCompletion`), which is before
+ * post-upload verification decides whether the edition is done, retried or
+ * failed. It is the only local record of the trade_date -> video mapping, so
+ * revocation never erases it: an erased pointer leaves a video live on the
+ * channel with nothing here that can trace it back to a trading day.
+ */
+const VIDEO_REFERENCE_COLUMNS = ["youtube_video_id", "youtube_url"] as const;
+
+// SQL fragments assembled from the module constants above only. No caller input
+// ever reaches them; row values are always passed as bound parameters.
+function scrubColumnsSql(columns: readonly string[]) {
+  return columns.map((column) => `${column} = NULL`).join(", ");
+}
+
+const SCRUB_CHANNEL_SCOPED_COLUMNS = scrubColumnsSql(CHANNEL_SCOPED_COLUMNS);
+const SCRUB_CHANNEL_SCOPED_COLUMNS_KEEPING_VIDEO = scrubColumnsSql(
+  CHANNEL_SCOPED_COLUMNS.filter(
+    (column) => !(VIDEO_REFERENCE_COLUMNS as readonly string[]).includes(column),
+  ),
+);
+const HOLDS_CHANNEL_SCOPED_DATA = `(${CHANNEL_SCOPED_COLUMNS
+  .map((column) => `${column} IS NOT NULL`)
+  .join(" OR ")})`;
+/** A row pointing at an uploaded video is the only record of what is on the channel. */
+const REFERENCES_UPLOADED_VIDEO = `(${VIDEO_REFERENCE_COLUMNS
+  .map((column) => `${column} IS NOT NULL`)
+  .join(" OR ")})`;
+
+function sqlPlaceholders(values: readonly unknown[]) {
+  return values.map(() => "?").join(", ");
+}
+
+/**
  * Removes data obtained from, or used to address, the authorized YouTube
  * channel while retaining locally generated scripts and rendered media.
+ *
+ * Two invariants, and every branch below exists to uphold both:
+ *
+ * 1. Nothing that can still address the revoked channel survives. Reusable
+ *    identifiers — visibility settings, resumable session URL, upload lease,
+ *    retry schedule — are cleared from every edition except the retained
+ *    publication records described in (2).
+ * 2. No edition loses its pointer to a video that really exists.
+ *    `youtube_video_id`/`youtube_url` are never erased, whatever the status,
+ *    because they are the only local record of the trade_date -> video mapping.
+ *    Erasing them orphans a video that is still on the channel and destroys the
+ *    audit trail of a publication that actually happened.
+ *
+ * Each edition therefore lands in exactly one of four groups:
+ *
+ * - queued (`PENDING_PUBLISH_STATUSES`) with no video: `quarantined`, every
+ *   channel-scoped column cleared.
+ * - queued with a video — the upload body finished, then post-upload
+ *   verification failed and left the row in `uploading`/`publish_retry`: also
+ *   `quarantined` and stripped of every channel-scoped column *except*
+ *   `youtube_video_id`/`youtube_url`. Leaving the queue is what stops the
+ *   revoked grant from being used again; keeping the pointer is invariant (2).
+ * - outside the queue with a video (`scheduled`, `uploaded_private`, or a
+ *   `failed`/`quarantined` row that got as far as an upload): untouched except
+ *   for the `channel_revoked_at` marker. It keeps its whole channel-scoped
+ *   record, `upload_session_url` and `publish_claim_token` included — those two
+ *   have no reuse value once the grant is gone, and clearing anything here is
+ *   not free: `isEditionGenerationLocked` reads `requested_visibility`,
+ *   `actual_visibility` and `upload_session_url` to keep a row with a video
+ *   locked even when its status is outside that function's list (`skipped`), so
+ *   narrowing this branch could let a regeneration overwrite the pointer to a
+ *   live video — exactly the harm invariant (2) exists to prevent.
+ * - outside the queue with no video: every channel-scoped column cleared;
+ *   `status` and `error` left alone, because those rows already record why they
+ *   left the queue.
+ *
+ * `status` therefore decides one thing only — whether the edition is pulled out
+ * of the publish queue (`quarantined`). It decides neither whether the channel
+ * identifiers are erased — a row outside the queue can still hold them, e.g.
+ * `quarantineEdition` deliberately leaves `channel_id` in place — nor whether
+ * the video pointer is erased: keying *that* on the status list is what
+ * orphaned the video of a `publish_retry` edition, whose upload had already
+ * finished before verification failed.
+ *
+ * The returned object is counters only: both callers print it verbatim, and the
+ * log contract in docs/STUDIO.md forbids emitting video IDs, channel IDs,
+ * tokens or URLs. Keep it that way.
  */
 export function deleteYouTubeAuthorizedData() {
   const db = getStudioDb();
   const now = new Date().toISOString();
   db.exec("BEGIN IMMEDIATE");
   try {
-    const editions = db.prepare(
+    // Captured before the update so the audit deletion below can be limited to
+    // exactly the trade dates this revocation isolated.
+    const quarantined = db.prepare(
+      `SELECT trade_date FROM studio_editions
+       WHERE status IN (${sqlPlaceholders(PENDING_PUBLISH_STATUSES)})`,
+    ).all(...PENDING_PUBLISH_STATUSES) as Array<{ trade_date: string }>;
+    // Queued editions whose upload never produced a video: nothing on the
+    // channel refers to them, so they leave the queue and surrender everything.
+    const queuedScrubbed = db.prepare(
       `UPDATE studio_editions
-       SET status = 'quarantined', channel_id = NULL, visibility_override = NULL,
-           requested_visibility = NULL, actual_visibility = NULL,
-           youtube_video_id = NULL, youtube_url = NULL, upload_session_url = NULL,
-           upload_size = NULL, publish_retry_at = NULL, publish_claim_token = NULL,
+       SET status = 'quarantined', ${SCRUB_CHANNEL_SCOPED_COLUMNS},
+           channel_revoked_at = ?,
            error = 'YouTube 授權已撤銷；頻道與影片識別資料已刪除。',
            updated_at = ?
-       WHERE channel_id IS NOT NULL OR visibility_override IS NOT NULL
-          OR requested_visibility IS NOT NULL
-          OR actual_visibility IS NOT NULL
-          OR youtube_video_id IS NOT NULL
-          OR youtube_url IS NOT NULL OR upload_session_url IS NOT NULL
-          OR status IN ('ready', 'approved', 'uploading', 'publish_retry')`,
-    ).run(now);
-    const audit = db.prepare("DELETE FROM studio_audit_log").run();
+       WHERE status IN (${sqlPlaceholders(PENDING_PUBLISH_STATUSES)})
+         AND NOT ${REFERENCES_UPLOADED_VIDEO}`,
+    ).run(now, now, ...PENDING_PUBLISH_STATUSES);
+    // Queued editions that did upload a video before failing. They still leave
+    // the queue and still lose every reusable identifier, but the video is live
+    // on the channel: erasing the only trade_date -> video ID mapping would turn
+    // it into an untraceable orphan, so that pointer stays.
+    const queuedVideoKept = db.prepare(
+      `UPDATE studio_editions
+       SET status = 'quarantined', ${SCRUB_CHANNEL_SCOPED_COLUMNS_KEEPING_VIDEO},
+           channel_revoked_at = ?,
+           error = 'YouTube 授權已撤銷；頻道授權資料已刪除並停止發布，已上傳影片的識別碼保留為歷史紀錄。',
+           updated_at = ?
+       WHERE status IN (${sqlPlaceholders(PENDING_PUBLISH_STATUSES)})
+         AND ${REFERENCES_UPLOADED_VIDEO}`,
+    ).run(now, now, ...PENDING_PUBLISH_STATUSES);
+    // Marker only, for the editions whose video really exists. The first
+    // revocation wins so the record keeps saying when the grant behind the
+    // published video was withdrawn.
+    const terminal = db.prepare(
+      `UPDATE studio_editions
+       SET channel_revoked_at = ?
+       WHERE status NOT IN (${sqlPlaceholders(PENDING_PUBLISH_STATUSES)})
+         AND ${REFERENCES_UPLOADED_VIDEO}
+         AND channel_revoked_at IS NULL`,
+    ).run(now, ...PENDING_PUBLISH_STATUSES);
+    // Everything left out of the queue that never produced a video: quarantined,
+    // drafting, and publication outcomes that failed or were skipped before an
+    // upload existed. Nothing on the channel refers to them, so they surrender
+    // every channel-scoped column. `status` and `error` stay as they are — these
+    // rows already carry the reason they left the queue.
+    const unpublished = db.prepare(
+      `UPDATE studio_editions
+       SET ${SCRUB_CHANNEL_SCOPED_COLUMNS},
+           channel_revoked_at = COALESCE(channel_revoked_at, ?),
+           updated_at = ?
+       WHERE status NOT IN (${sqlPlaceholders(PENDING_PUBLISH_STATUSES)})
+         AND NOT ${REFERENCES_UPLOADED_VIDEO}
+         AND ${HOLDS_CHANNEL_SCOPED_DATA}`,
+    ).run(now, now, ...PENDING_PUBLISH_STATUSES);
+    let auditRowsDeleted = 0;
+    if (quarantined.length) {
+      const audit = db.prepare(
+        `DELETE FROM studio_audit_log
+         WHERE trade_date IN (${sqlPlaceholders(quarantined)})`,
+      ).run(...quarantined.map((row) => row.trade_date));
+      auditRowsDeleted = Number(audit.changes);
+    }
     db.exec("COMMIT");
     return {
-      editionsUpdated: Number(editions.changes),
-      auditRowsDeleted: Number(audit.changes),
+      /** Queued editions pulled out of the queue, both variants below together. */
+      editionsUpdated: Number(queuedScrubbed.changes) + Number(queuedVideoKept.changes),
+      /** Queued editions with no video: isolated and fully scrubbed. */
+      queuedEditionsScrubbed: Number(queuedScrubbed.changes),
+      /** Queued editions isolated with their uploaded-video pointer preserved. */
+      queuedVideoReferencesKept: Number(queuedVideoKept.changes),
+      /** Editions that kept a real video reference and only gained the marker. */
+      terminalEditionsMarked: Number(terminal.changes),
+      /** Editions outside the queue with no video, scrubbed in place. */
+      unpublishedEditionsScrubbed: Number(unpublished.changes),
+      auditRowsDeleted,
     };
   } catch (error) {
     db.exec("ROLLBACK");

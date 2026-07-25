@@ -63,7 +63,7 @@ export default function PrivacyPage() {
               <li>AI 揭露：影片與說明欄會標示 AI 虛擬主持與合成語音；短片連回可查驗完整樣本的研究頁。</li>
             </ul>
             <div className={styles.callout}>
-              <p>頻道擁有者可由 Studio 撤銷工具同步終止 Google 授權、刪除更新權杖，以及清除 Studio 內的頻道、影片、續傳與稽核識別資料；本機產生的腳本與成片不是 Google 授權資料，可繼續保留。也可先在 <a href="https://myaccount.google.com/permissions" target="_blank" rel="noreferrer">Google 帳戶連結管理</a>撤銷，再要求 Nomad 在 7 日內完成本地刪除。Google 服務另適用 <a href="https://policies.google.com/privacy" target="_blank" rel="noreferrer">Google 隱私權政策</a>與 <a href="https://www.youtube.com/t/terms" target="_blank" rel="noreferrer">YouTube 服務條款</a>。</p>
+              <p>頻道擁有者可由 Studio 撤銷工具同步終止 Google 授權、刪除更新權杖，並清除 Studio 內可再用來存取頻道的授權資料。清除範圍依期別當時的狀態而定。仍在發布佇列的批次（等待上傳、正在上傳或等待重試）會退出佇列、標記為隔離，並清除目標頻道識別碼、可見度設定、上傳大小、中斷續傳所需的工作階段與租約，以及重試排程；其中已經上傳成功的批次只留下影片識別碼與影片網址。稽核紀錄的刪除只針對這些本次被隔離的交易日；其他狀態的期別——草稿、先前已隔離、失敗或跳過，包含從未上線的失敗期別——稽核紀錄一律保留。已經產生線上影片、而且已不在發布佇列的期別則整組保留為歷史事實：影片識別碼、影片網址、目標頻道、可見度設定、處理狀態與稽核紀錄都不動，撤銷只多寫一個「授權已撤銷」的時間標記；上傳成功後才核對失敗、重試次數用盡而終止的期別，連上傳大小與中斷續傳所需的工作階段也一起保留。保留的理由是影片仍在頻道上，抹掉本機唯一的「交易日↔影片識別碼」對應只會讓線上影片變成無法追溯的孤兒，也讓已經發生的發布行為無法再被稽核；一併留下的續傳工作階段與上傳大小不會再被 Studio 使用，因為撤銷後這些期別不會再被上傳程序取用，也被生成鎖擋住重新產製。至於已不在佇列、又沒有線上影片的期別，頻道相關欄位一律清空，只留下處理狀態與失敗原因。本機產生的腳本與成片不是 Google 授權資料，可繼續保留。也可先在 <a href="https://myaccount.google.com/permissions" target="_blank" rel="noreferrer">Google 帳戶連結管理</a>撤銷，再要求 Nomad 在 7 日內完成本地刪除。Google 服務另適用 <a href="https://policies.google.com/privacy" target="_blank" rel="noreferrer">Google 隱私權政策</a>與 <a href="https://www.youtube.com/t/terms" target="_blank" rel="noreferrer">YouTube 服務條款</a>。</p>
             </div>
           </section>
 
