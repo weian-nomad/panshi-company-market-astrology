@@ -1,4 +1,4 @@
-import type { IngestStatus } from "@/lib/market-db";
+import type { IngestStatus, Market } from "@/lib/market-db";
 
 const MARKET_TIME_ZONE = "Asia/Taipei";
 
@@ -139,6 +139,188 @@ export function planIncrementalMarketDates(options: IncrementalPlanOptions) {
     batch[batch.length - 1] = options.todayIso;
   }
   return batch;
+}
+
+/* ------------------------------------------------------------------ *
+ * Dual world/platform timestamps (fact-manifest/v1 knowability inputs)
+ * ------------------------------------------------------------------ */
+
+/**
+ * One declared revision of a market's regular-session calendar. `closeTimeTaipei`
+ * is the Asia/Taipei wall clock at which the session settles — the instant a
+ * day's OHLCV becomes a fact in the market world, i.e. its `worldPublishedAt`.
+ *
+ * This table is DECLARED, never inferred. A date that no declared revision
+ * covers has no derivable close point, so it is left unresolved rather than
+ * given a plausible-looking guess: `fact-manifest/v1` decides historical
+ * knowability solely on `world_published_at <= evidenceCutoffAt`, and a
+ * fabricated world time would silently release evidence early.
+ */
+export type MarketSessionCalendarRevision = {
+  readonly revisionId: string;
+  /** Inclusive ISO date from which this revision applies. */
+  readonly effectiveFrom: string;
+  /** Asia/Taipei wall clock, `HH:MM`. */
+  readonly closeTimeTaipei: string;
+};
+
+export const MARKET_SESSION_CALENDAR: Readonly<
+  Record<Market, readonly MarketSessionCalendarRevision[]>
+> = {
+  TWSE: [
+    { revisionId: "twse.regular-session.2001-01-01", effectiveFrom: "2001-01-01", closeTimeTaipei: "13:30" },
+  ],
+  TPEx: [
+    { revisionId: "tpex.regular-session.2001-01-01", effectiveFrom: "2001-01-01", closeTimeTaipei: "13:30" },
+  ],
+};
+
+export type MarketSessionClose = {
+  /** RFC 3339 UTC instant, second precision. */
+  readonly instant: string;
+  readonly calendarRevisionId: string;
+};
+
+/** Reasons an ingest_log day is refused for a sealed manifest. Stable strings —
+ * a consumer may branch on them, so they are part of the read API. */
+export type IngestPublishabilityBlock =
+  | "legacy-row-without-timestamps"
+  | "missing-world-published-at"
+  | "missing-platform-received-at"
+  | "unparsable-timestamp"
+  | "received-before-world-published"
+  | "no-rows"
+  | `status-not-ok:${IngestStatus}`;
+
+export type IngestPublishability = {
+  readonly publishable: boolean;
+  readonly blockedReason: IngestPublishabilityBlock | null;
+};
+
+function taipeiWallClock(instantMs: number): string | null {
+  if (!Number.isFinite(instantMs)) return null;
+  const parts = new Intl.DateTimeFormat("en", {
+    timeZone: MARKET_TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(new Date(instantMs));
+  const values = new Map(parts.map((part) => [part.type, part.value]));
+  const year = values.get("year");
+  const month = values.get("month");
+  const day = values.get("day");
+  const hour = values.get("hour");
+  const minute = values.get("minute");
+  if (!year || !month || !day || !hour || !minute) return null;
+  // Some ICU builds render midnight as hour "24" under hour12:false.
+  const normalizedHour = hour === "24" ? "00" : hour;
+  return `${year}-${month}-${day}T${normalizedHour}:${minute}`;
+}
+
+/**
+ * Convert an Asia/Taipei wall clock to a UTC instant WITHOUT hardcoding a UTC
+ * offset: converge on the instant, then verify it formats back to exactly the
+ * requested wall clock. A wall clock that does not round-trip (a zone rule this
+ * runtime disagrees about, an impossible local time) yields null — fail closed.
+ */
+function taipeiWallClockToInstantMs(isoDate: string, hourMinute: string): number | null {
+  const naive = Date.parse(`${isoDate}T${hourMinute}:00Z`);
+  if (!Number.isFinite(naive)) return null;
+  const target = `${isoDate}T${hourMinute}`;
+  let guess = naive;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const wall = taipeiWallClock(guess);
+    if (wall === null) return null;
+    if (wall === target) return guess;
+    const wallAsUtc = Date.parse(`${wall}:00Z`);
+    if (!Number.isFinite(wallAsUtc)) return null;
+    guess += naive - wallAsUtc;
+  }
+  return taipeiWallClock(guess) === target ? guess : null;
+}
+
+function toUtcSecondIso(instantMs: number) {
+  return new Date(instantMs).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+function isWeekendIsoDate(isoDate: string) {
+  const day = new Date(`${isoDate}T00:00:00Z`).getUTCDay();
+  return day === 0 || day === 6;
+}
+
+/**
+ * The declared regular-session close for one market date, or null when no
+ * declared calendar revision covers it (unknown market, pre-revision date,
+ * weekend, malformed date, or a wall clock that fails the round-trip check).
+ *
+ * Null is the fail-closed answer: the caller must mark the day NOT publishable
+ * rather than substitute an assumed close time.
+ */
+export function resolveMarketSessionClose(market: Market, isoDate: string): MarketSessionClose | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return null;
+  const parsed = new Date(`${isoDate}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== isoDate) return null;
+  if (isWeekendIsoDate(isoDate)) return null;
+
+  const revisions = MARKET_SESSION_CALENDAR[market];
+  if (!revisions || revisions.length === 0) return null;
+  const applicable = revisions
+    .filter((revision) => revision.effectiveFrom <= isoDate)
+    .sort((left, right) => (left.effectiveFrom < right.effectiveFrom ? -1 : 1))
+    .at(-1);
+  if (!applicable) return null;
+  if (!/^\d{2}:\d{2}$/.test(applicable.closeTimeTaipei)) return null;
+
+  const instantMs = taipeiWallClockToInstantMs(isoDate, applicable.closeTimeTaipei);
+  if (instantMs === null) return null;
+  return { instant: toUtcSecondIso(instantMs), calendarRevisionId: applicable.revisionId };
+}
+
+function parseInstant(value: string | null | undefined): number | null {
+  if (typeof value !== "string" || value.length === 0) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * Fail-closed judgment on whether one ingest_log day may enter a sealed fact
+ * manifest. Every uncertainty resolves to NOT publishable; nothing here infers
+ * or repairs a missing timestamp.
+ *
+ * `received-before-world-published` is a real corruption signal, not pedantry:
+ * rows captured before the session settled are an intraday snapshot, so the
+ * day's OHLCV is not yet the final fact the manifest would be sealing.
+ */
+export function evaluateIngestPublishability(row: {
+  status: IngestStatus;
+  rowCount: number;
+  worldPublishedAt: string | null;
+  platformReceivedAt: string | null;
+}): IngestPublishability {
+  const blocked = (blockedReason: IngestPublishabilityBlock): IngestPublishability => ({
+    publishable: false,
+    blockedReason,
+  });
+
+  const hasWorld = typeof row.worldPublishedAt === "string" && row.worldPublishedAt.length > 0;
+  const hasPlatform = typeof row.platformReceivedAt === "string" && row.platformReceivedAt.length > 0;
+  // Rows written before the dual-timestamp migration carry neither column and
+  // must never be grandfathered in on their old single ingested_at alone.
+  if (!hasWorld && !hasPlatform) return blocked("legacy-row-without-timestamps");
+  if (row.status !== "ok") return blocked(`status-not-ok:${row.status}`);
+  if (!Number.isInteger(row.rowCount) || row.rowCount <= 0) return blocked("no-rows");
+  if (!hasWorld) return blocked("missing-world-published-at");
+  if (!hasPlatform) return blocked("missing-platform-received-at");
+
+  const worldMs = parseInstant(row.worldPublishedAt);
+  const platformMs = parseInstant(row.platformReceivedAt);
+  if (worldMs === null || platformMs === null) return blocked("unparsable-timestamp");
+  if (platformMs < worldMs) return blocked("received-before-world-published");
+
+  return { publishable: true, blockedReason: null };
 }
 
 /**

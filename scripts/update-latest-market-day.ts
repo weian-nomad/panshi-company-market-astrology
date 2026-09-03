@@ -74,8 +74,14 @@ async function ingestOneMarketDay(
       bySymbol.get(symbol)!.push(bar);
     }
     for (const [symbol, bars] of bySymbol) upsertDailyPrices(symbol, bars);
-    markIngestDay(market, date, "ok", rows.length);
-    console.log(`  ${market} ${date}: ${rows.length} rows`);
+    // Both world/platform times are written here; an unresolvable world time
+    // leaves the day NOT publishable rather than guessing a session close.
+    const ledger = markIngestDay(market, date, "ok", rows.length);
+    console.log(
+      ledger.publishable
+        ? `  ${market} ${date}: ${rows.length} rows (world_published_at=${ledger.worldPublishedAt})`
+        : `  ${market} ${date}: ${rows.length} rows — NOT publishable (${ledger.blockedReason})`,
+    );
   } catch (error) {
     markIngestDay(market, date, "error", 0);
     throw error;

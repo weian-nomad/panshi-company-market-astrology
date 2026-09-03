@@ -14,13 +14,18 @@ import {
 import { TPEX_PRICE_SOURCE_PAGE } from "@/lib/tpex-data";
 import { findCompanyUnified, getPriceHistoryUnified } from "@/lib/market-data";
 import { buildExactConfigurationStudy } from "@/lib/event-study";
-import { fetchCompanyEventCheck } from "@/lib/company-events";
+import {
+  fetchCompanyEventCheck,
+  TPEX_EVENTS_SOURCE_PAGE,
+  TWSE_EVENTS_SOURCE_PAGE,
+} from "@/lib/company-events";
 import type {
   InquiryAnchorKey,
   InquiryHorizon,
   InquiryPayload,
 } from "@/lib/inquiry-types";
 import { isInquiryAnchor } from "@/lib/inquiry-types";
+import { assessQueryAccess, attachQueryCookie } from "@/lib/query-access";
 
 export const runtime = "nodejs";
 
@@ -44,6 +49,7 @@ function taipeiToday() {
 }
 
 export async function GET(request: Request) {
+  let access: Awaited<ReturnType<typeof assessQueryAccess>> | null = null;
   try {
     const url = new URL(request.url);
     const symbol = String(url.searchParams.get("symbol") || "").trim();
@@ -85,6 +91,24 @@ export async function GET(request: Request) {
         { status: 404 },
       );
     }
+    access = await assessQueryAccess(request, {
+      kind: "inquiry",
+      symbol,
+      requestedDate,
+      anchor,
+      horizon: horizonValue,
+    });
+    if (!access.usage.allowed) {
+      const response = NextResponse.json(
+        {
+          error: "今天 3 檔額外查詢已用完。今日五盤仍可閱讀，明天會重新計算額度。",
+          code: "FREE_DAILY_LIMIT_REACHED",
+          usage: access.usage,
+        },
+        { status: 429, headers: { "Cache-Control": "private, no-store" } },
+      );
+      return attachQueryCookie(response, access);
+    }
 
     const listingDate = compactDate(row.listingDate);
     const establishedDate = compactDate(row.establishedDate);
@@ -117,7 +141,7 @@ export async function GET(request: Request) {
         missingMonths: history.coverage.missingMonths,
       })
       : null;
-    const companyEvents = await fetchCompanyEventCheck(symbol, tradingSession.effectiveDate);
+    const companyEvents = await fetchCompanyEventCheck(symbol, tradingSession.effectiveDate, row.market);
 
     const payload: InquiryPayload = {
       company: {
@@ -166,18 +190,21 @@ export async function GET(request: Request) {
       sources: {
         price: row.market === "TWSE" ? PRICE_SOURCE_PAGE : TPEX_PRICE_SOURCE_PAGE,
         calendar: HOLIDAY_SOURCE_PAGE,
-        events: "https://openapi.twse.com.tw/",
+        events: row.market === "TWSE" ? TWSE_EVENTS_SOURCE_PAGE : TPEX_EVENTS_SOURCE_PAGE,
         generatedAt: new Date().toISOString(),
       },
     };
 
-    return NextResponse.json(payload, {
-      headers: {
-        "Cache-Control": "public, s-maxage=900, stale-while-revalidate=1800",
-      },
+    const response = NextResponse.json({ ...payload, usage: access.usage }, {
+      headers: { "Cache-Control": "private, no-store" },
     });
+    return attachQueryCookie(response, access);
   } catch (error) {
     const message = error instanceof Error ? error.message : "問盤資料暫時無法取得";
-    return NextResponse.json({ error: message }, { status: 502 });
+    const response = NextResponse.json(
+      { error: message },
+      { status: 502, headers: { "Cache-Control": "private, no-store" } },
+    );
+    return access ? attachQueryCookie(response, access) : response;
   }
 }

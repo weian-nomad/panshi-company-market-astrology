@@ -2,6 +2,11 @@ import { DatabaseSync } from "node:sqlite";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { PriceBar } from "@/lib/astrology";
+import {
+  evaluateIngestPublishability,
+  resolveMarketSessionClose,
+  type IngestPublishabilityBlock,
+} from "@/lib/market-ingest-policy";
 
 export type Market = "TWSE" | "TPEx";
 
@@ -61,10 +66,33 @@ export function getMarketDb(): DatabaseSync {
       status TEXT NOT NULL,
       row_count INTEGER NOT NULL DEFAULT 0,
       ingested_at TEXT NOT NULL,
+      world_published_at TEXT,
+      platform_received_at TEXT,
       PRIMARY KEY (market, date)
     );
   `);
+  ensureIngestLogTimestampColumns(db);
   return db;
+}
+
+/**
+ * Idempotent migration for databases created before the dual timestamps
+ * existed. SQLite has no `ADD COLUMN IF NOT EXISTS`, so the columns are probed
+ * first; both are deliberately nullable, because a pre-migration row genuinely
+ * has no recorded world/platform time and must stay NOT publishable rather than
+ * be backfilled with a guess (see evaluateIngestPublishability).
+ */
+export function ensureIngestLogTimestampColumns(conn: DatabaseSync) {
+  const columns = conn.prepare(`PRAGMA table_info(ingest_log)`).all() as Array<{ name: string }>;
+  // No table yet (helper called on a bare database): the CREATE above owns it.
+  if (columns.length === 0) return;
+  const existing = new Set(columns.map((column) => String(column.name)));
+  if (!existing.has("world_published_at")) {
+    conn.exec(`ALTER TABLE ingest_log ADD COLUMN world_published_at TEXT`);
+  }
+  if (!existing.has("platform_received_at")) {
+    conn.exec(`ALTER TABLE ingest_log ADD COLUMN platform_received_at TEXT`);
+  }
 }
 
 export function upsertCompanies(rows: CompanyRow[]) {
@@ -172,15 +200,62 @@ export function getLatestCachedDate(symbol: string): string | null {
   return row?.latest ?? null;
 }
 
-export function markIngestDay(market: Market, date: string, status: IngestStatus, rowCount: number) {
+export type MarkIngestDayOptions = {
+  /** Override the derived world time. `null` explicitly records "no derivable
+   * world time", which marks the day NOT publishable. */
+  worldPublishedAt?: string | null;
+  /** Override the platform receipt time (tests / replayed captures). */
+  platformReceivedAt?: string;
+};
+
+export type MarkIngestDayResult = {
+  worldPublishedAt: string | null;
+  platformReceivedAt: string;
+  publishable: boolean;
+  blockedReason: IngestPublishabilityBlock | null;
+};
+
+/**
+ * Records the two separated times `fact-manifest/v1` needs:
+ * `world_published_at` — when the fact became true in the market world (for
+ * OHLCV, the declared regular-session close for that market date), and
+ * `platform_received_at` — when this platform captured it.
+ *
+ * Fail closed: only an `ok` day gets a world time, and only when the declared
+ * market-session calendar actually covers the date. Anything else stores NULL,
+ * which `evaluateIngestPublishability` turns into "not publishable" — no day is
+ * ever given an assumed close time to make it sealable. `ingested_at` is kept
+ * in lockstep with `platform_received_at` for older readers.
+ */
+export function markIngestDay(
+  market: Market,
+  date: string,
+  status: IngestStatus,
+  rowCount: number,
+  options: MarkIngestDayOptions = {},
+): MarkIngestDayResult {
   const conn = getMarketDb();
+  const platformReceivedAt = options.platformReceivedAt ?? new Date().toISOString();
+  const worldPublishedAt =
+    options.worldPublishedAt !== undefined
+      ? options.worldPublishedAt
+      : status === "ok"
+        ? (resolveMarketSessionClose(market, date)?.instant ?? null)
+        : null;
   conn
     .prepare(
-      `INSERT INTO ingest_log (market, date, status, row_count, ingested_at)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(market, date) DO UPDATE SET status = excluded.status, row_count = excluded.row_count, ingested_at = excluded.ingested_at`,
+      `INSERT INTO ingest_log (market, date, status, row_count, ingested_at, world_published_at, platform_received_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(market, date) DO UPDATE SET
+         status = excluded.status,
+         row_count = excluded.row_count,
+         ingested_at = excluded.ingested_at,
+         world_published_at = excluded.world_published_at,
+         platform_received_at = excluded.platform_received_at`,
     )
-    .run(market, date, status, rowCount, new Date().toISOString());
+    .run(market, date, status, rowCount, platformReceivedAt, worldPublishedAt, platformReceivedAt);
+  const verdict = evaluateIngestPublishability({ status, rowCount, worldPublishedAt, platformReceivedAt });
+  return { worldPublishedAt, platformReceivedAt, ...verdict };
 }
 
 /** "error" is deliberately NOT considered done — a failed day should be
@@ -198,6 +273,30 @@ export function isIngestDayDone(
   if (row === undefined || row.status === "error") return false;
   if (row.status === "no-trading" && options.retryNoTrading) return false;
   return true;
+}
+
+/** Whether every calendar date in [fromDate, throughDate] already has a
+ * completed ingest_log entry (`ok` or `no-trading`) for this market — i.e.
+ * the backfill/daily-update cron has genuinely walked the whole range, not
+ * merely reached some more-recent date. Missing dates and `error` rows both
+ * count as NOT complete (fail-closed): a stretch the ledger never recorded
+ * is exactly the kind of unbackfilled deep history this guards against.
+ * Deliberately ignores `daily_prices` entirely — a request-time live-fetch
+ * can populate that table without ever calling `markIngestDay`, so presence
+ * of cached rows is not proof the cron actually covered a range. */
+export function isIngestRangeComplete(market: Market, fromDate: string, throughDate: string): boolean {
+  if (fromDate > throughDate) return true;
+  const conn = getMarketDb();
+  const row = conn
+    .prepare(
+      `SELECT COUNT(*) as n FROM ingest_log
+       WHERE market = ? AND date >= ? AND date <= ? AND status IN ('ok', 'no-trading')`,
+    )
+    .get(market, fromDate, throughDate) as { n: number };
+  const fromMs = new Date(`${fromDate}T00:00:00Z`).getTime();
+  const throughMs = new Date(`${throughDate}T00:00:00Z`).getTime();
+  const expectedDays = Math.round((throughMs - fromMs) / 86_400_000) + 1;
+  return row.n >= expectedDays;
 }
 
 export function getIngestCoverage(
@@ -249,4 +348,85 @@ export function getIngestStats() {
     .get() as { n: number; from_date: string | null; to_date: string | null };
   const priceRows = conn.prepare(`SELECT COUNT(*) as n FROM daily_prices`).get() as { n: number };
   return { companies, priceDays, priceRows };
+}
+
+/* ------------------------------------------------------------------ *
+ * Dual-timestamp read API (consumed by the fact-manifest emit pipeline)
+ * ------------------------------------------------------------------ */
+
+export type IngestDayRecord = {
+  market: Market;
+  date: string;
+  status: IngestStatus;
+  rowCount: number;
+  /** When the fact became true in the market world; NULL = not derivable. */
+  worldPublishedAt: string | null;
+  /** When this platform captured it; NULL only for pre-migration rows. */
+  platformReceivedAt: string | null;
+  /** Fail-closed verdict: false unless every condition is positively met. */
+  publishable: boolean;
+  blockedReason: IngestPublishabilityBlock | null;
+};
+
+const INGEST_DAY_COLUMNS = `market, date, status, row_count, world_published_at, platform_received_at`;
+
+function toIngestDayRecord(row: Record<string, unknown>): IngestDayRecord {
+  const status = String(row.status) as IngestStatus;
+  const rowCount = Number(row.row_count);
+  const worldPublishedAt = row.world_published_at === null || row.world_published_at === undefined
+    ? null
+    : String(row.world_published_at);
+  const platformReceivedAt = row.platform_received_at === null || row.platform_received_at === undefined
+    ? null
+    : String(row.platform_received_at);
+  const verdict = evaluateIngestPublishability({ status, rowCount, worldPublishedAt, platformReceivedAt });
+  return {
+    market: String(row.market) as Market,
+    date: String(row.date),
+    status,
+    rowCount,
+    worldPublishedAt,
+    platformReceivedAt,
+    publishable: verdict.publishable,
+    blockedReason: verdict.blockedReason,
+  };
+}
+
+/** One ledger day with both world/platform times and its publishability. */
+export function getIngestDayRecord(market: Market, date: string): IngestDayRecord | null {
+  const conn = getMarketDb();
+  const row = conn
+    .prepare(`SELECT ${INGEST_DAY_COLUMNS} FROM ingest_log WHERE market = ? AND date = ?`)
+    .get(market, date) as Record<string, unknown> | undefined;
+  return row ? toIngestDayRecord(row) : null;
+}
+
+/** Every logged day in [fromDate, throughDate], ascending. Dates with no ledger
+ * row are simply absent — an absent day is never publishable. */
+export function getIngestDayRecords(
+  market: Market,
+  fromDate: string,
+  throughDate: string,
+): IngestDayRecord[] {
+  const conn = getMarketDb();
+  const rows = conn
+    .prepare(
+      `SELECT ${INGEST_DAY_COLUMNS} FROM ingest_log
+       WHERE market = ? AND date >= ? AND date <= ?
+       ORDER BY date ASC`,
+    )
+    .all(market, fromDate, throughDate) as Array<Record<string, unknown>>;
+  return rows.map(toIngestDayRecord);
+}
+
+/** Dates the manifest emit pipeline may seal. Fail-closed by construction: a
+ * date appears only when it positively passes every publishability condition. */
+export function getPublishableIngestDates(
+  market: Market,
+  fromDate: string,
+  throughDate: string,
+): string[] {
+  return getIngestDayRecords(market, fromDate, throughDate)
+    .filter((record) => record.publishable)
+    .map((record) => record.date);
 }

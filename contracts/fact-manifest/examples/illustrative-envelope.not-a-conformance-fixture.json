@@ -1,0 +1,34 @@
+{
+  "contractVersion": "fact-manifest/v1",
+  "modeDomain": "historical",
+  "jurisdiction": "TW",
+  "manifestId": "fm_illustrative_0000000001",
+  "manifestHash": "sha256:5a3be5a7a8709e598cbfbebeffec9565776785b4dc43bd91fe857ae4350a05e0",
+  "signatureKeyId": "placeholder-signing-key-unissued",
+  "sealedAt": "2026-07-24T12:00:00Z",
+  "marketSessionId": "mkts_illustrative_regular",
+  "marketDateTaipei": "2026-07-24",
+  "marketCalendarRevision": "tw-market-calendar-unissued",
+  "interactionCutoffAt": "2026-07-24T05:30:00Z",
+  "evidenceCutoffAt": "2026-07-24T10:00:00Z",
+  "finalityPolicyRevision": "finality-policy-unissued",
+  "clockAuthorityRevision": "clock-authority-unissued",
+  "rightsManifestId": "rights_illustrative_0000001",
+  "licenseClass": "license-class-unissued",
+  "rightsValidFrom": "2026-07-24T12:00:00Z",
+  "rightsValidUntil": "2027-07-24T12:00:00Z",
+  "permittedPurposes": [
+    "contract_shape_illustration"
+  ],
+  "interactionFactRevisionIds": [
+    "sf_placeholder_interaction_0001",
+    "sf_placeholder_interaction_0002"
+  ],
+  "interactionFactSetDigest": "sha256:479edcebdc6917e5f89447736f589762fd49c96f48293556c4a292f0ca69af26",
+  "outcomeEvidenceRevisionIds": [
+    "sf_placeholder_outcome_0001"
+  ],
+  "outcomeEvidenceSetDigest": "sha256:9835f823f01768d45bea18afc7df02f916f8305b8e128ddbeaf23e09cf1ce350",
+  "objectUri": "https://panshi.nomadsustaintech.com/contracts/fact-manifest/v1/examples/illustrative-bundle-not-published.json",
+  "objectHash": "sha256:1cfbe3a89bb765a1bb84c49201a2327ec80d1630d5aa4bea862a2846b73efd12"
+}

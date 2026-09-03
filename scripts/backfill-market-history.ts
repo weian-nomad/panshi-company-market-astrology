@@ -103,7 +103,15 @@ async function ingestOneMarketDay(
       bySymbol.get(symbol)!.push(bar);
     }
     for (const [symbol, bars] of bySymbol) upsertDailyPrices(symbol, bars);
-    markIngestDay(market, date, "ok", rows.length);
+    // markIngestDay derives world_published_at from the declared market-session
+    // calendar and records platform_received_at. A day it cannot resolve stays
+    // NOT publishable (fail closed) — surfaced here rather than silently sealed.
+    const ledger = markIngestDay(market, date, "ok", rows.length);
+    if (!ledger.publishable) {
+      console.warn(
+        `  ${market} ${date}: ingested but NOT publishable (${ledger.blockedReason}); excluded from fact manifests`,
+      );
+    }
     return { status: "ok" as const, rows: rows.length };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

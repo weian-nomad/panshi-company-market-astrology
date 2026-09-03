@@ -2,7 +2,7 @@
 
 Studio 在每個交易日收盤後產生一支「今日五盤」直式影片，完成內容驗證與影音檢核後自動上傳 YouTube。五檔公司各有不同的入選理由，片中呈現當日組態、完整歷史對照與樣本界線，不產生買賣、目標價、停損或部位指令。
 
-影片使用 AI 虛擬主持人「墨衡」與合成語音；片中、說明欄與 YouTube 中繼資料都保留清楚標示。
+影片使用 AI 虛擬主持人「墨衡」與合成語音；片中、說明欄與 YouTube 中繼資料都保留清楚標示。中繼資料層以 `videos.insert` 的 `status.containsSyntheticMedia=true` 標示，欄位定義見 [YouTube Videos API 說明](https://developers.google.com/youtube/v3/docs/videos)。
 
 本文件描述產品合約、正式流程與可設定選項，不代表任一主機此刻的開關值。實際 `AUTO_PUBLISH`、影片可見度、訂閱者通知、timer、release 與候選批次狀態必須從私有營運 runbook 與 live state 核對；不得從範例 env 或一支測試片反推。
 
@@ -25,7 +25,7 @@ YOUTUBE_VISIBILITY=public
 6. YouTube resumable session 只保存在主機的持久化 SQLite。程序中斷後，下一個 worker 先向平台核對已收位元組；若平台已完成影片，直接記錄既有 video ID，不會另建一支。
 7. 一般發布錯誤進入 `publish_retry`，預設最多嘗試 5 次並採指數退避。達上限後轉為 `failed`，不會無限重送。內容或影音檢核未通過時不會進入發布佇列。
 
-選片會檢查每檔當日 3° 內的所有精確組態，再固定依「可發布完整度 → 樣本數 → orb → signature」選出歷史證據最完整的一組；不按歷史報酬幅度挑盤。前 60 檔若湊不出五個合格分類，候選池依序擴到 100、200 檔，證據門檻不會跟著放寬。仍不足時，該交易日停止生成，不建立 `ready` 批次。
+選片會檢查每檔當日 3° 內的所有精確組態，再固定依「可發布完整度 → 樣本數 → orb → signature」選出歷史證據最完整的一組；不按歷史報酬幅度挑盤。前 60 檔若湊不出五個合格分類，候選池依序擴到 100、200 檔，證據門檻不會跟著放寬。仍不足時，該交易日停止生成，不建立 `ready` 批次。所選五檔另需至少橫跨三種產業、三種當期組態（不含空值 signature）；候選池擴到 200 檔後仍無法同時滿足五分類唯一與此多樣性門檻時，該交易日同樣停止生成，不建立 `ready` 批次。
 
 ## 成片內容合約
 
@@ -194,7 +194,7 @@ npm run studio:oauth -- exchange
 npm run studio:oauth -- revoke
 ```
 
-撤銷指令必須在已掛載正式 Studio 持久卷的營運環境執行，並明確設定 `STUDIO_DB_PATH` 與指向持久、可寫金鑰來源的 `NOMAD_KEY_VAULT`；短暫的 systemd credential 檔不能代替來源 vault。指令會先確認 vault 內的權杖與目前憑證一致，缺少或不一致時直接停止，不會誤報刪除成功。確認後才向 Google 撤銷目前的更新權杖，以原子方式從 Nomad vault 刪除 `YOUTUBE_REFRESH_TOKEN` 與未完成的 OAuth 交接檔，同時清除 Studio DB 內的頻道、影片、續傳與稽核識別資料並隔離待發布批次；本機腳本與成片保留。失效的既有權杖也會完成本地清除。完成後自動發布無法再取得存取權，直到重新走一次同意流程。若先從 Google 帳戶頁撤銷，也應執行此指令清除本地副本。
+撤銷指令必須在已掛載正式 Studio 持久卷的營運環境執行，並明確設定 `STUDIO_DB_PATH` 與指向持久、可寫金鑰來源的 `NOMAD_KEY_VAULT`；短暫的 systemd credential 檔不能代替來源 vault。指令會先確認 vault 內的權杖與目前憑證一致，缺少或不一致時直接停止，不會誤報刪除成功。確認後才向 Google 撤銷目前的更新權杖，以原子方式從 Nomad vault 刪除 `YOUTUBE_REFRESH_TOKEN` 與未完成的 OAuth 交接檔，同時依期別狀態清除 Studio DB 內可再用來存取頻道的授權資料。仍在發布佇列的期別（`ready`／`approved`／`uploading`／`publish_retry`）退出佇列標成 `quarantined`，並清掉 `channel_id`、可見度設定、`upload_size`、續傳 session URL 與 worker claim token、重試排程；其中已經上傳成功的期別只保留 `youtube_video_id` 與 `youtube_url`。稽核紀錄的刪除範圍就只有這些本次被隔離的交易日，其他狀態（`drafting`、既有 `quarantined`、`failed`、`skipped`）的稽核紀錄一律保留。已產生線上影片、且不在發布佇列的期別則整組保留：`youtube_video_id`、`youtube_url`、`channel_id`、可見度（`requested_visibility`／`actual_visibility`）、`status`、`error` 與稽核紀錄都不動，撤銷只多寫一個 `channel_revoked_at` 標記；上傳成功後才核對失敗、重試上限用盡而轉 `failed` 的期別，連 `upload_session_url` 與 `upload_size` 也一起留著（`setEditionPublishRetry` 的用盡分支只清 `publish_retry_at` 與 `publish_claim_token`）。理由是影片仍在頻道上，抹掉本機唯一的「交易日↔影片識別碼」對應會製造無法追溯的孤兒影片並破壞可稽核性；留下的續傳位址與上傳大小不會再被 Studio 使用，因為這些狀態不在 `claimNextPublishableEdition` 的取件清單內，`isEditionGenerationLocked` 也擋住重新產製覆寫。不在佇列、也沒有線上影片的期別（`drafting`、既有 `quarantined`、`failed`、`skipped`）只清掉頻道相關欄位並補上標記，`status` 與 `error` 保留；完全沒有頻道相關欄位的期別不會被碰到，標記維持空值。本機腳本與成片保留。失效的既有權杖也會完成本地清除。完成後自動發布無法再取得存取權，直到重新走一次同意流程。若先從 Google 帳戶頁撤銷，也應執行此指令清除本地副本。
 
 上傳前設定 `YOUTUBE_CHANNEL_ID`，工具會核對登入帳號實際管理的頻道。預設授權只開啟影片上傳與頻道讀取；不申請留言或帳號管理權限。
 

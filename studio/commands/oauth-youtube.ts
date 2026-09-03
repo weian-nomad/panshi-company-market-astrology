@@ -394,8 +394,11 @@ async function revokeAuthorization() {
     status: "revoked",
     refreshTokenRemoved: tokenRemoval.keyPresentBefore && !tokenRemoval.keyPresentAfter,
     authorizedDataDeleted: true,
-    editionsUpdated: deletion.editionsUpdated,
-    auditRowsDeleted: deletion.auditRowsDeleted,
+    // Every counter the deletion reports, so an operator can tell an empty queue
+    // apart from a revocation that isolated batches, kept video pointers, or
+    // scrubbed editions outside the queue. The counters are numbers only — no
+    // video ID, channel ID, token or URL ever reaches this log.
+    ...deletion,
   }));
 }
 

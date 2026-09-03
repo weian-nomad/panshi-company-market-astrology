@@ -104,6 +104,10 @@ async function main() {
         attempts: current?.publishAttempts ?? edition.publishAttempts,
         retryAt: null,
         authorizedDataDeleted: Boolean(authorizedDataDeletion),
+        // Same counters the manual `oauth revoke` command prints, so an
+        // automatic revocation is as readable as an operator-driven one. Counts
+        // only; no video ID, channel ID, token or URL is logged.
+        ...(authorizedDataDeletion ?? {}),
       }));
       process.exitCode = 1;
       return;
