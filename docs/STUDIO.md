@@ -2,7 +2,7 @@
 
 Studio 在每個交易日收盤後產生一支「今日五盤」直式影片，完成內容驗證與影音檢核後自動上傳 YouTube。五檔公司各有不同的入選理由，片中呈現當日組態、完整歷史對照與樣本界線，不產生買賣、目標價、停損或部位指令。
 
-影片使用 AI 虛擬主持人「墨衡」與合成語音；片中、說明欄與 YouTube 中繼資料都保留清楚標示。
+影片使用 AI 虛擬主持人「墨衡」與合成語音；片中、說明欄與 YouTube 中繼資料都保留清楚標示。中繼資料層以 `videos.insert` 的 `status.containsSyntheticMedia=true` 標示，欄位定義見 [YouTube Videos API 說明](https://developers.google.com/youtube/v3/docs/videos)。
 
 本文件描述產品合約、正式流程與可設定選項，不代表任一主機此刻的開關值。實際 `AUTO_PUBLISH`、影片可見度、訂閱者通知、timer、release 與候選批次狀態必須從私有營運 runbook 與 live state 核對；不得從範例 env 或一支測試片反推。
 

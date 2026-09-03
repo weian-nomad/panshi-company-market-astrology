@@ -146,7 +146,18 @@ function stringArray(value: unknown) {
     : [];
 }
 
-function metadataForEdition(edition: StoredEdition, categoryId: string) {
+// Single source of truth for the AI-disclosure flag STUDIO.md promises at the
+// metadata layer (口播/畫面/說明欄 disclosures live elsewhere in the render and
+// description templates; this is the machine-readable counterpart). Every
+// edition uses the AI virtual host "墨衡" and synthetic voice, so this is
+// unconditionally true — never derived per-edition. `status.containsSyntheticMedia`
+// is a boolean field of the YouTube Videos API `status` part, documented at
+// https://developers.google.com/youtube/v3/docs/videos as letting the channel
+// owner "disclose that a video contains realistic Altered or Synthetic (A/S)
+// content" on `videos.insert`/`videos.update`.
+export const YOUTUBE_CONTAINS_SYNTHETIC_MEDIA = true;
+
+export function metadataForEdition(edition: StoredEdition, categoryId: string) {
   const config = getStudioConfig();
   const tags = stringArray(edition.manifest.tags);
   const requestedVisibility = edition.requestedVisibility
@@ -155,7 +166,7 @@ function metadataForEdition(edition: StoredEdition, categoryId: string) {
   const status: Record<string, unknown> = {
     privacyStatus: requestedVisibility,
     selfDeclaredMadeForKids: false,
-    containsSyntheticMedia: true,
+    containsSyntheticMedia: YOUTUBE_CONTAINS_SYNTHETIC_MEDIA,
   };
   return {
     requestedVisibility,

@@ -27,6 +27,7 @@ import {
 } from "@/studio/store";
 import {
   assertEditionChannel,
+  metadataForEdition,
   parseResumableRange,
   parseYouTubeVisibility,
   probeResumableUploadSession,
@@ -944,4 +945,34 @@ test("channel binding fails closed", { concurrency: false }, () => {
   assert.throws(() => assertEditionChannel(edition, null), /required/);
   assert.throws(() => assertEditionChannel(edition, "UC-other"), /does not match/);
   assert.doesNotThrow(() => assertEditionChannel(edition, "UC-test-channel"));
+});
+
+test("upload metadata discloses synthetic media via status.containsSyntheticMedia", { concurrency: false }, () => {
+  // metadataForEdition() builds the exact video resource object that
+  // uploadReadyEdition() hands to initiateResumableUpload() as `metadata`,
+  // which JSON.stringify()s it verbatim into the resumable-upload-session
+  // POST body (see studio/youtube.ts). No mutation happens in between, so
+  // asserting on this return value is asserting on the literal wire body
+  // YouTube receives — including that `status` (and therefore
+  // `containsSyntheticMedia`) is present at all, not just truthy somewhere.
+  const edition = {
+    ...editionInput("2026-07-22"),
+    manifest: { schemaVersion: 1, tags: ["盤勢", "AI"] },
+    uploadSessionUrl: null,
+    uploadSize: null,
+    publishAttempts: 0,
+    publishRetryAt: null,
+    publishClaimToken: null,
+    channelRevokedAt: null,
+    createdAt: "2026-07-22T00:00:00.000Z",
+    updatedAt: "2026-07-22T00:00:00.000Z",
+  } satisfies StoredEdition;
+
+  const metadata = metadataForEdition(edition, "24");
+  const status = metadata.resource.status as Record<string, unknown>;
+  assert.equal(
+    status.containsSyntheticMedia,
+    true,
+    "YouTube videos.insert metadata must disclose AI-generated content via status.containsSyntheticMedia",
+  );
 });
