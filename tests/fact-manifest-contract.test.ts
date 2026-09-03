@@ -2045,3 +2045,380 @@ test("the envelope never admits character state, narrative, forecast or trade in
   }
   assert.equal(schema.additionalProperties, false, "the envelope must stay fail-closed on unknown fields");
 });
+
+// ---------------------------------------------------------------------------
+// order 5 — published conformance fixtures
+//
+// These run this file's OWN zero-dependency validator and its OWN digest
+// arithmetic over the bytes the producer actually published, so a fixture that
+// drifts from the contract fails here rather than in a consumer's mirror.
+//
+// Provenance, stated once and not softened: the fixtures were emitted by
+// `emitFactManifest()` from SYNTHETIC selections and an INJECTED ingest ledger
+// (the local market database is empty and the upstream quote host is
+// unreachable here). The bytes are genuinely producer-emitted, so shape and
+// hash arithmetic are conformance-grade; the market content is not, and the
+// research note's real-trading-day acceptance condition remains unmet. The
+// honesty labelling that says so is itself asserted below.
+// ---------------------------------------------------------------------------
+
+/**
+ * JCS over the FULL value domain. The `canonicalize()` above is deliberately
+ * restricted to the types an ENVELOPE may contain (string / null / array /
+ * object) so it can never silently diverge; a sealed BUNDLE legitimately carries
+ * numbers and booleans (close prices, session counts, ecliptic longitudes,
+ * `securityDirectionWeight: 0`), so the byte-identity check below needs the
+ * full form. Written independently of the producer's implementation on purpose:
+ * a fixture is only conformance evidence if a second implementation agrees.
+ */
+function canonicalizeAny(value: JsonValue): string {
+  if (value === null) return "null";
+  if (typeof value === "boolean") return value ? "true" : "false";
+  if (typeof value === "string") return JSON.stringify(value);
+  if (typeof value === "number") {
+    assert.ok(Number.isFinite(value), `${String(value)} has no JCS serialisation`);
+    return Object.is(value, -0) ? "0" : JSON.stringify(value);
+  }
+  if (Array.isArray(value)) return `[${value.map(canonicalizeAny).join(",")}]`;
+  return `{${Object.keys(value)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${canonicalizeAny(value[key])}`)
+    .join(",")}}`;
+}
+
+const FIXTURE_RELEASE = "v0.1.0";
+const FIXTURE_ROOT_URL = new URL(`../contracts/fact-manifest/fixtures/${FIXTURE_RELEASE}/`, import.meta.url);
+const FIXTURE_ROOT = fileURLToPath(FIXTURE_ROOT_URL);
+const CHANGELOG_URL = new URL("../contracts/fact-manifest/CHANGELOG.md", import.meta.url);
+
+const fixturesReadme = readFileSync(new URL("README.md", FIXTURE_ROOT_URL), "utf8");
+const changelog = readFileSync(CHANGELOG_URL, "utf8");
+
+type SealedFixture = {
+  /** `<marketDate>/<manifest file>`, used as the assertion label. */
+  label: string;
+  manifestPath: string;
+  bundlePath: string;
+  manifestBytes: Buffer;
+  bundleBytes: Buffer;
+  envelope: Record<string, JsonValue>;
+  bundle: Record<string, JsonValue>;
+};
+
+function loadFixtures(): SealedFixture[] {
+  const loaded: SealedFixture[] = [];
+  for (const day of readdirSync(FIXTURE_ROOT).sort()) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
+    for (const file of readdirSync(`${FIXTURE_ROOT}/${day}`).sort()) {
+      const manifest = /^manifest\.v1(\.r\d+)?\.json$/.exec(file);
+      if (!manifest) continue;
+      const bundleFile = `bundle.v1${manifest[1] ?? ""}.json`;
+      const manifestPath = `${FIXTURE_ROOT}/${day}/${file}`;
+      const bundlePath = `${FIXTURE_ROOT}/${day}/${bundleFile}`;
+      assert.ok(existsSync(bundlePath), `${day}/${file} has no sibling ${bundleFile}`);
+      const manifestBytes = readFileSync(manifestPath);
+      const bundleBytes = readFileSync(bundlePath);
+      loaded.push({
+        label: `${day}/${file}`,
+        manifestPath,
+        bundlePath,
+        manifestBytes,
+        bundleBytes,
+        envelope: JSON.parse(manifestBytes.toString("utf8")) as Record<string, JsonValue>,
+        bundle: JSON.parse(bundleBytes.toString("utf8")) as Record<string, JsonValue>,
+      });
+    }
+  }
+  return loaded;
+}
+
+const FIXTURES = loadFixtures();
+
+/** Asia/Taipei is a fixed UTC+8 offset with no DST, so this needs no tz database. */
+const taipeiDateOf = (instant: string): string =>
+  new Date(Date.parse(instant) + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+const bundleRevisions = (fixture: SealedFixture): Array<Record<string, JsonValue>> =>
+  fixture.bundle.revisions as unknown as Array<Record<string, JsonValue>>;
+
+test("fixtures: the published release carries 3-5 sealed manifests, each with its bundle", () => {
+  assert.ok(
+    FIXTURES.length >= 3 && FIXTURES.length <= 5,
+    `expected 3-5 conformance manifests in ${FIXTURE_RELEASE}, found ${FIXTURES.length}`,
+  );
+});
+
+test("fixtures: every published manifest validates against the pinned schema", () => {
+  for (const fixture of FIXTURES) {
+    const required = schema.required as string[];
+    for (const key of required) {
+      assert.ok(
+        Object.prototype.hasOwnProperty.call(fixture.envelope, key),
+        `${fixture.label} is missing required field ${key}`,
+      );
+    }
+    assert.equal(
+      Object.keys(fixture.envelope).length,
+      required.length,
+      `${fixture.label} must carry exactly the required fields (additionalProperties is false)`,
+    );
+    assert.deepEqual(errorsFor(fixture.envelope), [], `${fixture.label} failed schema validation`);
+  }
+});
+
+test("fixtures: manifestHash, both set digests and objectHash all recompute from the published bytes", () => {
+  for (const fixture of FIXTURES) {
+    assert.equal(
+      manifestHashOf(fixture.envelope),
+      fixture.envelope.manifestHash,
+      `${fixture.label}: manifestHash does not recompute (rule: exclude only itself, keep objectHash in)`,
+    );
+    assert.equal(
+      setDigest(fixture.envelope.interactionFactRevisionIds as string[]),
+      fixture.envelope.interactionFactSetDigest,
+      `${fixture.label}: interactionFactSetDigest does not recompute`,
+    );
+    assert.equal(
+      setDigest(fixture.envelope.outcomeEvidenceRevisionIds as string[]),
+      fixture.envelope.outcomeEvidenceSetDigest,
+      `${fixture.label}: outcomeEvidenceSetDigest does not recompute`,
+    );
+    assert.equal(
+      sha256Prefixed(fixture.bundleBytes),
+      fixture.envelope.objectHash,
+      `${fixture.label}: objectHash does not match the sealed bundle bytes`,
+    );
+  }
+});
+
+test("fixtures: the published bytes ARE the JCS canonical form (no reformatting step in between)", () => {
+  for (const fixture of FIXTURES) {
+    assert.equal(
+      fixture.bundleBytes.toString("utf8"),
+      canonicalizeAny(fixture.bundle as unknown as JsonValue),
+      `${fixture.label}: the bundle file is not byte-identical to its JCS canonical form`,
+    );
+    assert.equal(
+      fixture.manifestBytes.toString("utf8"),
+      canonicalizeAny(fixture.envelope as unknown as JsonValue),
+      `${fixture.label}: the manifest file is not byte-identical to its JCS canonical form`,
+    );
+  }
+});
+
+test("fixtures: every allowlisted id resolves in the bundle, and the two allowlists never overlap", () => {
+  for (const fixture of FIXTURES) {
+    const interaction = fixture.envelope.interactionFactRevisionIds as string[];
+    const outcome = fixture.envelope.outcomeEvidenceRevisionIds as string[];
+    const inBundle = bundleRevisions(fixture).map((revision) => revision.factRevisionId as string);
+
+    assert.deepEqual(
+      interaction.filter((id) => outcome.includes(id)),
+      [],
+      `${fixture.label}: an id appears on both allowlists`,
+    );
+    for (const id of [...interaction, ...outcome]) {
+      assert.ok(inBundle.includes(id), `${fixture.label}: ${id} does not resolve inside the sealed bundle`);
+    }
+    // MUST item 9, other direction: a bundle revision no allowlist names would
+    // be usable-looking but unauthorised.
+    for (const id of inBundle) {
+      assert.ok(
+        interaction.includes(id) || outcome.includes(id),
+        `${fixture.label}: bundle revision ${id} is on neither allowlist`,
+      );
+    }
+    assert.equal(new Set(inBundle).size, inBundle.length, `${fixture.label}: duplicate fact revision id in bundle`);
+    assert.ok(interaction.length > 0, `${fixture.label}: an interaction allowlist is never empty`);
+  }
+});
+
+test("fixtures: the cross-field MUST invariants the README lists all hold", () => {
+  for (const fixture of FIXTURES) {
+    const e = fixture.envelope as Record<string, string | null>;
+    const at = (field: string): number => Date.parse(e[field] as string);
+
+    // items 1, 2, 4, 5
+    assert.ok(at("rightsValidFrom") <= at("sealedAt"), `${fixture.label}: rights not yet in force at sealing`);
+    if (e.rightsValidUntil !== null) {
+      assert.ok(at("rightsValidFrom") < at("rightsValidUntil"), `${fixture.label}: empty rights window`);
+      assert.ok(at("sealedAt") <= at("rightsValidUntil"), `${fixture.label}: rights expired at sealing`);
+    }
+    assert.ok(
+      at("interactionCutoffAt") <= at("evidenceCutoffAt"),
+      `${fixture.label}: interactionCutoffAt is later than evidenceCutoffAt`,
+    );
+    assert.ok(at("evidenceCutoffAt") <= at("sealedAt"), `${fixture.label}: sealed before its evidence cutoff`);
+
+    // item 6
+    for (const field of ["interactionCutoffAt", "evidenceCutoffAt"]) {
+      assert.ok(
+        taipeiDateOf(e[field] as string) >= (e.marketDateTaipei as string),
+        `${fixture.label}: ${field} falls before the sealed market date in Asia/Taipei`,
+      );
+    }
+
+    // item 8 — historical knowability, per revision
+    for (const revision of bundleRevisions(fixture)) {
+      assert.ok(
+        Date.parse(revision.worldPublishedAt as string) <= at("evidenceCutoffAt"),
+        `${fixture.label}: ${String(revision.factRevisionId)} was not knowable at the evidence cutoff`,
+      );
+    }
+
+    // item 16 — every time value is a real instant / real calendar date
+    for (const field of INSTANT_FIELDS) {
+      const value = e[field];
+      if (value === null) continue;
+      assert.ok(parsesToRealInstant(value as string), `${fixture.label}: ${field} is not a real instant`);
+    }
+    for (const field of DATE_FIELDS) {
+      assert.ok(parsesToRealDate(e[field] as string), `${fixture.label}: ${field} is not a real calendar date`);
+    }
+  }
+});
+
+test("fixtures: no ranking, direction or salience quantity crossed into any sealed bundle", () => {
+  // The generator deliberately puts these distinctive values on its INPUT.
+  const rankingValues = ["4.9317", "6.1289", "7.321"];
+  const rankingKeys = [
+    "categoryScore",
+    "salience",
+    "dailyChangePercent",
+    "volumeRatio",
+    "targetPrice",
+    "winRate",
+    "direction",
+    "motif",
+  ];
+  for (const fixture of FIXTURES) {
+    const text = fixture.bundleBytes.toString("utf8");
+    for (const value of rankingValues) {
+      assert.ok(!text.includes(value), `${fixture.label}: ranking quantity ${value} reached the sealed bundle`);
+    }
+    for (const key of rankingKeys) {
+      assert.ok(!text.includes(key), `${fixture.label}: forbidden key fragment "${key}" reached the sealed bundle`);
+    }
+    const attestations = fixture.bundle.attestations as unknown as Record<string, JsonValue>;
+    assert.equal(attestations.securityDirectionWeight, 0, `${fixture.label}: securityDirectionWeight must be zero`);
+    assert.equal(attestations.editorialCategoryUse, "tag-only", `${fixture.label}: category use must stay tag-only`);
+    assert.equal(
+      attestations.symbolicScope,
+      "company-static-natal-longitude-only",
+      `${fixture.label}: symbolic scope must stay company-static-longitude-only`,
+    );
+  }
+});
+
+test("fixtures: objectUri names the sibling bundle file, so a mirror can pin the pair", () => {
+  for (const fixture of FIXTURES) {
+    const bundleFile = fixture.bundlePath.slice(fixture.bundlePath.lastIndexOf("/") + 1);
+    const day = fixture.envelope.marketDateTaipei as string;
+    assert.ok(
+      (fixture.envelope.objectUri as string).endsWith(`/${day}/${bundleFile}`),
+      `${fixture.label}: objectUri does not name ${day}/${bundleFile}`,
+    );
+  }
+});
+
+test("fixtures: the release covers the branches a consumer would otherwise never exercise", () => {
+  const emptyOutcome = FIXTURES.filter((f) => (f.envelope.outcomeEvidenceRevisionIds as string[]).length === 0);
+  assert.ok(emptyOutcome.length >= 1, "no interaction-only fixture: the empty-outcome branch is untested");
+  for (const fixture of emptyOutcome) {
+    assert.equal(
+      fixture.envelope.outcomeEvidenceSetDigest,
+      EMPTY_SET_DIGEST,
+      `${fixture.label}: an empty outcome allowlist must carry the empty-set digest`,
+    );
+  }
+  assert.ok(
+    FIXTURES.some((f) => f.envelope.rightsValidUntil === null),
+    "no open-ended-licence fixture: the rightsValidUntil null branch is untested",
+  );
+  assert.ok(
+    FIXTURES.some((f) => (f.envelope.outcomeEvidenceRevisionIds as string[]).length > 0),
+    "no fixture releases outcome evidence",
+  );
+
+  const corrections = FIXTURES.filter((f) => (f.bundle.manifestRevision as unknown as number) > 1);
+  assert.ok(corrections.length >= 1, "no correction fixture: the revision + supersedes branch is untested");
+  for (const correction of corrections) {
+    const supersedes = correction.bundle.supersedesManifestId as string;
+    assert.ok(supersedes, `${correction.label}: a correction must name the manifest it supersedes`);
+    const original = FIXTURES.find((f) => f.envelope.manifestId === supersedes);
+    assert.ok(original, `${correction.label}: superseded manifest ${supersedes} is not published alongside it`);
+    // Not overwritten: the superseded release is still there, under its own id.
+    assert.notEqual(original?.envelope.manifestId, correction.envelope.manifestId);
+    assert.notEqual(original?.envelope.manifestHash, correction.envelope.manifestHash);
+    for (const revision of bundleRevisions(correction)) {
+      assert.ok(
+        typeof revision.supersedesFactId === "string" && revision.supersedesFactId.length > 0,
+        `${correction.label}: ${String(revision.factRevisionId)} must supersede its previous revision`,
+      );
+    }
+  }
+});
+
+test("fixtures: the synthetic provenance is stated, not implied, and the unmet condition stays unmet", () => {
+  for (const [label, text] of [
+    ["fixtures README", fixturesReadme],
+    ["CHANGELOG", changelog],
+  ] as const) {
+    assert.match(text, /合成/, `${label} must state that the fixture inputs are synthetic`);
+    assert.match(text, /未達成/, `${label} must keep the real-trading-day condition recorded as unmet`);
+  }
+  // The identity values themselves must be self-labelling in a consumer's grep.
+  for (const fixture of FIXTURES) {
+    for (const field of ["signatureKeyId", "marketCalendarRevision", "finalityPolicyRevision", "clockAuthorityRevision", "licenseClass"]) {
+      assert.match(
+        fixture.envelope[field] as string,
+        /synthetic/,
+        `${fixture.label}: ${field} must say it is a synthetic conformance identity`,
+      );
+    }
+  }
+  // ADR-0001 listed "no version to pin" as an order-5 gap; the CHANGELOG closes
+  // it with an explicit semver rule rather than a version number alone.
+  for (const rule of ["patch", "minor", "major"]) {
+    assert.ok(changelog.includes(rule), `CHANGELOG must state the ${rule} rule`);
+  }
+  assert.match(changelog, /v0\.1\.0/, "CHANGELOG must publish v0.1.0");
+});
+
+test("fixtures: the published bytes leak no private host, local path or secret", () => {
+  const forbidden: Array<readonly [RegExp, string]> = [
+    [/\/Users\//, "absolute macOS home path"],
+    [/\/home\/[a-z]/, "absolute Linux home path"],
+    [/\/mnt\//, "mounted scratch path"],
+    [/\b(?:\d{1,3}\.){3}\d{1,3}\b/, "bare IP address"],
+    [/\.local\b/, "private mDNS host"],
+    [/\b(?:sk|pk|ghp|xox[abpsr])[-_][A-Za-z0-9]{8,}/, "credential-looking token"],
+    [/localhost/, "localhost reference"],
+  ];
+  for (const fixture of FIXTURES) {
+    for (const [pattern, description] of forbidden) {
+      assert.doesNotMatch(
+        fixture.manifestBytes.toString("utf8"),
+        pattern,
+        `${fixture.label} manifest contains a ${description}`,
+      );
+      assert.doesNotMatch(
+        fixture.bundleBytes.toString("utf8"),
+        pattern,
+        `${fixture.label} bundle contains a ${description}`,
+      );
+    }
+  }
+});
+
+test("fixtures: tampering with objectHash breaks manifestHash (the isolation alarm really fires)", () => {
+  const [first] = FIXTURES;
+  assert.ok(first, "at least one fixture must be published");
+  const tampered = { ...first.envelope, objectHash: `sha256:${"0".repeat(64)}` };
+  assert.notEqual(
+    manifestHashOf(tampered),
+    first.envelope.manifestHash,
+    "swapping the bundle and its objectHash together must still break manifestHash",
+  );
+  assert.deepEqual(errorsFor(tampered), [], "the tampered envelope is still SHAPE-valid — only the hash catches it");
+});
