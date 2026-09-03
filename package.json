@@ -20,6 +20,8 @@
     "studio:generate": "tsx studio/commands/generate-daily.ts",
     "studio:publish": "tsx studio/commands/publish-ready.ts",
     "studio:oauth": "tsx studio/commands/oauth-youtube.ts",
+    "studio:emit-facts": "tsx studio/fact-manifest.ts",
+    "fixtures:fact-manifest": "tsx scripts/emit-fact-manifest-fixtures.ts",
     "studio:preview": "remotion studio studio/remotion/index.ts --public-dir=studio/assets/remotion-public",
     "studio:compositions": "remotion compositions studio/remotion/index.ts --public-dir=studio/assets/remotion-public",
     "lint": "eslint . --ignore-pattern .next --ignore-pattern dist"
