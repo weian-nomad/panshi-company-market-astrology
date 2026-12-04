@@ -32,7 +32,13 @@ jobs:
           docker build --tag panshi-ci .
           trap 'docker rm -f panshi-ci >/dev/null 2>&1 || true' EXIT
           docker run --detach --name panshi-ci --publish 127.0.0.1:17383:3000 panshi-ci
-          curl --fail --silent --show-error --retry 20 --retry-delay 2 --retry-connrefused http://127.0.0.1:17383/api/health
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --max-time 3 http://127.0.0.1:17383/api/health; then exit 0; fi
+            if [ "$(docker inspect --format '{{.State.Running}}' panshi-ci)" != true ]; then break; fi
+            sleep 2
+          done
+          docker logs --tail 100 panshi-ci
+          exit 1
 
   release-image:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
@@ -49,6 +55,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Block release on high-severity production dependency findings
+        run: npm audit --omit=dev --audit-level=high
       - name: Publish commit-addressed release candidate
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
