@@ -7,6 +7,11 @@ import type {
   UpcomingTransitEvent,
 } from "@/lib/astrology";
 import { APP_BASE_PATH } from "@/lib/app-config";
+import type {
+  AnchorKey as ChartAnchorKey,
+  AvailableAnchor,
+  CompanyChartPayload,
+} from "@/lib/company-chart";
 import Link from "next/link";
 import {
   FormEvent,
@@ -20,52 +25,23 @@ import {
 import { HeroInstrument } from "./HeroInstrument";
 import { InquiryWorkbench } from "./InquiryWorkbench";
 
-type AnchorKey = "listing" | "established";
 type RangeKey = "3M" | "6M" | "1Y";
 type LensKey = "symbolic" | "evidence";
+type AnchorKey = ChartAnchorKey;
+type AnchorData = AvailableAnchor;
+type CompanyPayload = CompanyChartPayload;
 
-type AnchorData = {
-  date: string;
-  label: string;
-  precision: "date" | "derived";
-  precisionLabel: string;
-  timeLabel: string;
-  confidence: string;
-  natal: PlanetPosition[];
-  events: TransitEvent[];
-  upcoming: UpcomingTransitEvent[];
-};
+/** Taiwan codes are digits, US tickers letters (share class after a dot). */
+const SYMBOL_PATTERN = /^(?:\d{4,6}|[A-Z]{1,5}(?:\.[A-Z]{1,2})?)$/;
 
-type CompanyPayload = {
-  company: {
-    symbol: string;
-    shortName: string;
-    fullName: string;
-    englishName: string;
-    establishedDate: string;
-    listingDate: string;
-    industry: string;
-    website: string;
-    registryUpdatedAt: string;
-  };
-  market: {
-    exchange: string;
-    currency: string;
-    timeZone: string;
-    latestDate: string;
-    latestClose: number;
-    change: number;
-    changePercent: number;
-    basis: string;
-  };
-  bars: PriceBar[];
-  anchors: Record<AnchorKey, AnchorData>;
-  sources: {
-    company: string;
-    price: string;
-    fetchedAt: string;
-  };
-};
+function normalizeSymbolInput(value: string) {
+  return value.trim().toUpperCase().replace(/-/g, ".");
+}
+
+function firstAvailableAnchor(payload: CompanyPayload, preferred?: AnchorKey): AnchorKey | null {
+  const order: AnchorKey[] = preferred === "established" ? ["established", "listing"] : ["listing", "established"];
+  return order.find((key) => payload.anchors[key].available) ?? null;
+}
 
 const RANGE_SESSIONS: Record<RangeKey, number> = {
   "3M": 66,
@@ -78,23 +54,29 @@ const QUICK_SYMBOLS = [
   { symbol: "2317", name: "鴻海" },
   { symbol: "2454", name: "聯發科" },
   { symbol: "2881", name: "富邦金" },
+  { symbol: "AAPL", name: "蘋果" },
+  { symbol: "NVDA", name: "輝達" },
 ];
 
 const ZODIAC = ["♈", "♉", "♊", "♋", "♌", "♍", "♎", "♏", "♐", "♑", "♒", "♓"];
 
+// Dates are calendar dates of the market; format them in UTC so a reader in
+// another time zone never sees the previous or next day.
 const dateFormatter = new Intl.DateTimeFormat("zh-TW", {
   year: "numeric",
   month: "2-digit",
   day: "2-digit",
+  timeZone: "UTC",
 });
 
 const shortDateFormatter = new Intl.DateTimeFormat("zh-TW", {
   month: "short",
   day: "numeric",
+  timeZone: "UTC",
 });
 
 function parseDate(date: string) {
-  return new Date(`${date}T00:00:00+08:00`);
+  return new Date(`${date}T12:00:00Z`);
 }
 
 function formatDate(date: string) {
@@ -137,10 +119,11 @@ function writeStoredList(key: string, value: string[]) {
   }
 }
 
+/** Only labelled as an N-session return when the history actually spans N sessions. */
 function periodReturn(bars: PriceBar[], sessions: number) {
-  if (bars.length < 2) return null;
+  if (bars.length - 1 < sessions) return null;
   const current = bars.at(-1)!.close;
-  const start = bars[Math.max(0, bars.length - 1 - sessions)].close;
+  const start = bars[bars.length - 1 - sessions].close;
   return Number((((current / start) - 1) * 100).toFixed(1));
 }
 
@@ -557,7 +540,7 @@ export function CompanyExplorer() {
   const [payload, setPayload] = useState<CompanyPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [anchorKey, setAnchorKey] = useState<AnchorKey>("listing");
+  const [anchorKey, setAnchorKey] = useState<AnchorKey | null>("listing");
   const [range, setRange] = useState<RangeKey>("1Y");
   const [lens, setLens] = useState<LensKey>(() => {
     if (typeof window === "undefined") return "symbolic";
@@ -608,10 +591,11 @@ export function CompanyExplorer() {
       setPayload(data);
       setQuery(data.company.symbol);
       currentSymbolRef.current = data.company.symbol;
-      const nextAnchor = options?.anchor || "listing";
+      const nextAnchor = firstAvailableAnchor(data, options?.anchor);
       setAnchorKey(nextAnchor);
       setRange(options?.range || "1Y");
-      setSelectedEventId(data.anchors[nextAnchor].events.at(-1)?.id || null);
+      const nextData = nextAnchor ? data.anchors[nextAnchor] : null;
+      setSelectedEventId(nextData?.available ? nextData.events.at(-1)?.id || null : null);
     } catch (caught) {
       if (caught instanceof DOMException && caught.name === "AbortError") return;
       setError(caught instanceof Error ? caught.message : "資料暫時無法取得");
@@ -622,9 +606,8 @@ export function CompanyExplorer() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const initialSymbol = /^\d{4,6}$/.test(params.get("symbol") || "")
-      ? params.get("symbol")!
-      : "2330";
+    const requestedSymbol = normalizeSymbolInput(params.get("symbol") || "");
+    const initialSymbol = SYMBOL_PATTERN.test(requestedSymbol) ? requestedSymbol : "2330";
     const initialAnchor = params.get("anchor") === "established" ? "established" : "listing";
     const initialRange = (["3M", "6M", "1Y"] as string[]).includes(params.get("range") || "")
       ? params.get("range") as RangeKey
@@ -642,7 +625,8 @@ export function CompanyExplorer() {
     if (!payload) return;
     const params = new URLSearchParams(window.location.search);
     params.set("symbol", payload.company.symbol);
-    params.set("anchor", anchorKey);
+    if (anchorKey) params.set("anchor", anchorKey);
+    else params.delete("anchor");
     params.set("range", range);
     params.set("lens", lens);
     window.history.replaceState(null, "", `${window.location.pathname}?${params.toString()}#workspace`);
@@ -650,15 +634,18 @@ export function CompanyExplorer() {
 
   const handleSearch = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const symbol = query.replace(/\D/g, "").slice(0, 6);
-    if (symbol.length < 4) {
-      setError("請輸入 4 至 6 碼上市股票代號。");
+    const symbol = normalizeSymbolInput(query);
+    if (!SYMBOL_PATTERN.test(symbol)) {
+      setError("請輸入 4 至 6 碼臺股代號，或美股英文代號（例如 2330、AAPL、BRK.B）。");
       return;
     }
     void loadCompany(symbol);
   };
 
-  const anchor = payload?.anchors[anchorKey] || null;
+  const anchorEntry = payload && anchorKey ? payload.anchors[anchorKey] : null;
+  const anchor: AnchorData | null = anchorEntry && anchorEntry.available ? anchorEntry : null;
+  const hasPrices = Boolean(payload && payload.market.priceStatus === "available" && payload.bars.length);
+  const currencyPrefix = payload?.market.currencyPrefix ?? "NT$";
   const visibleBars = useMemo(() => {
     if (!payload) return [];
     return payload.bars.slice(-RANGE_SESSIONS[range]);
@@ -677,10 +664,11 @@ export function CompanyExplorer() {
       inquiryDirtyRef.current &&
       !window.confirm("這份決策記錄尚未儲存。切換命盤基準會清空目前文字，要繼續嗎？")
     ) return;
+    const next = payload?.anchors[key];
+    if (!next?.available) return;
     inquiryDirtyRef.current = false;
     setAnchorKey(key);
-    const nextEvents = payload?.anchors[key].events || [];
-    setSelectedEventId(nextEvents.at(-1)?.id || null);
+    setSelectedEventId(next.events.at(-1)?.id || null);
   };
 
   const setChartRange = (nextRange: RangeKey) => {
@@ -724,6 +712,7 @@ export function CompanyExplorer() {
 
   const toggleWindowSave = (event: UpcomingTransitEvent) => {
     if (!payload) return;
+    if (!anchorKey) return;
     const key = `${payload.company.symbol}:${anchorKey}:${event.id}`;
     const next = savedWindows.includes(key)
       ? savedWindows.filter((item) => item !== key)
@@ -769,7 +758,7 @@ export function CompanyExplorer() {
           <a href="#inquiry">開始問盤</a>
           <a href="#methodology">方法與界線</a>
         </nav>
-        <span className="header-note">臺股資料研究</span>
+        <span className="header-note">臺股・美股資料研究</span>
       </header>
 
       <section className="hero" id="top">
@@ -785,19 +774,21 @@ export function CompanyExplorer() {
           </p>
 
           <form className="company-search" onSubmit={handleSearch}>
-            <label htmlFor="company-symbol">上市股票代號</label>
+            <label htmlFor="company-symbol">股票代號（臺股或美股）</label>
             <div className="search-control">
               <span className="search-icon" aria-hidden="true" />
               <input
                 id="company-symbol"
                 value={query}
-                onChange={(event) => setQuery(event.target.value.replace(/\D/g, "").slice(0, 6))}
-                inputMode="numeric"
+                onChange={(event) => setQuery(event.target.value.toUpperCase().replace(/[^0-9A-Z.\-]/g, "").slice(0, 8))}
+                inputMode="text"
+                autoCapitalize="characters"
                 autoComplete="off"
-                placeholder="輸入代號，例如 2330"
+                spellCheck={false}
+                placeholder="輸入代號，例如 2330 或 AAPL"
                 aria-describedby="market-scope"
               />
-              <span className="market-tag">TWSE</span>
+              <span className="market-tag">{payload?.market.exchange ?? (/^\d/.test(query) ? "TW" : "US")}</span>
               <button type="submit" disabled={loading}>
                 {loading ? "整理中" : "開始對照"}
                 <span aria-hidden="true">↗</span>
@@ -842,7 +833,7 @@ export function CompanyExplorer() {
       <section className="workspace" id="workspace">
         {loading && !payload ? <LoadingDashboard /> : null}
 
-        {payload && anchor ? (
+        {payload ? (
           <>
             <div className="company-bar">
               <div className="company-identity">
@@ -853,20 +844,34 @@ export function CompanyExplorer() {
                   <span>{payload.company.englishName}</span>
                 </div>
               </div>
-              <div className="latest-price">
-                <span>最新收盤・{formatDate(payload.market.latestDate)}</span>
-                <strong>NT$ {formatPrice(payload.market.latestClose)}</strong>
-                <em className={payload.market.change >= 0 ? "positive" : "negative"}>
-                  {payload.market.change >= 0 ? "↑" : "↓"} {payload.market.change > 0 ? "+" : ""}{formatPrice(payload.market.change)}
-                  　({formatPercent(payload.market.changePercent, 2)})
-                </em>
-              </div>
-              <div className="market-facts">
-                <div><span>1 個月</span><ReturnValue value={periodReturn(payload.bars, 22)} /></div>
-                <div><span>3 個月</span><ReturnValue value={periodReturn(payload.bars, 66)} /></div>
-                <div><span>1 年</span><ReturnValue value={periodReturn(payload.bars, 252)} /></div>
-                <small>{payload.market.basis}</small>
-              </div>
+              {hasPrices && payload.market.latestDate && payload.market.latestClose !== null ? (
+                <div className="latest-price">
+                  <span>最新收盤・{formatDate(payload.market.latestDate)}</span>
+                  <strong>{currencyPrefix} {formatPrice(payload.market.latestClose)}</strong>
+                  {payload.market.change !== null ? (
+                    <em className={payload.market.change >= 0 ? "positive" : "negative"}>
+                      {payload.market.change >= 0 ? "↑" : "↓"} {payload.market.change > 0 ? "+" : ""}{formatPrice(payload.market.change)}
+                      　({formatPercent(payload.market.changePercent, 2)})
+                    </em>
+                  ) : (
+                    <em>只有一筆行情，無法計算漲跌</em>
+                  )}
+                </div>
+              ) : (
+                <div className="latest-price latest-price--missing">
+                  <span>行情</span>
+                  <strong>未接入</strong>
+                  <em>{payload.market.priceStatusReason}</em>
+                </div>
+              )}
+              {hasPrices ? (
+                <div className="market-facts">
+                  <div><span>1 個月</span><ReturnValue value={periodReturn(payload.bars, 22)} /></div>
+                  <div><span>3 個月</span><ReturnValue value={periodReturn(payload.bars, 66)} /></div>
+                  <div><span>1 年</span><ReturnValue value={periodReturn(payload.bars, 252)} /></div>
+                  <small>{payload.market.basis}</small>
+                </div>
+              ) : null}
               <div className="company-actions">
                 <button type="button" onClick={toggleCompanySave} aria-pressed={savedSymbols.includes(payload.company.symbol)}>
                   <span aria-hidden="true">{savedSymbols.includes(payload.company.symbol) ? "★" : "☆"}</span>
@@ -905,6 +910,15 @@ export function CompanyExplorer() {
                 {(["listing", "established"] as AnchorKey[]).map((key) => {
                   const option = payload.anchors[key];
                   const active = key === anchorKey;
+                  if (!option.available) {
+                    return (
+                      <button key={key} type="button" className="is-unavailable" disabled aria-describedby={`anchor-reason-${key}`}>
+                        <span className="radio-mark"><i /></span>
+                        <span><small>{key === "listing" ? "資本市場命盤" : "公司成立命盤"}</small><b>{option.label}</b><em id={`anchor-reason-${key}`}>{option.reason}</em></span>
+                        <span className="precision-badge precision-badge--missing">無法起盤</span>
+                      </button>
+                    );
+                  }
                   return (
                     <button
                       key={key}
@@ -920,22 +934,42 @@ export function CompanyExplorer() {
                   );
                 })}
               </div>
-              <div className="anchor-source">
-                <span><b>目前基準</b>{formatDate(anchor.date)} · {anchor.label}</span>
-                <span><b>時間與時區</b>{anchor.timeLabel} · Asia/Taipei</span>
-                <span><b>資料信心</b>{anchor.confidence} · 公司基本資料表</span>
-              </div>
+              {anchor ? (
+                <div className="anchor-source">
+                  <span><b>目前基準</b>{formatDate(anchor.date)} · {anchor.label}</span>
+                  <span><b>時間與時區</b>{anchor.timeLabel} · {anchor.timeZone}</span>
+                  <span>
+                    <b>資料信心</b>{anchor.confidence} ·{" "}
+                    <a href={anchor.source.url} target="_blank" rel="noreferrer">{anchor.source.label} ↗</a>
+                    {anchor.source.quote ? <q>{anchor.source.quote}</q> : null}
+                  </span>
+                </div>
+              ) : (
+                <div className="anchor-source">
+                  <span><b>目前沒有可用的命盤基準</b>這家公司的日期資料不足以起盤，所以不顯示命盤與相位；不以推測日期替代。</span>
+                </div>
+              )}
             </div>
 
-            <InquiryWorkbench
-              key={`${payload.company.symbol}-${anchorKey}`}
-              symbol={payload.company.symbol}
-              anchorKey={anchorKey}
-              anchorLabel={anchor.label}
-              anchorDate={anchor.date}
-              anchorPrecisionLabel={anchor.precisionLabel}
-              onJournalDirtyChange={setInquiryDirty}
-            />
+            {anchor && anchorKey && payload.company.region === "TW" ? (
+              <InquiryWorkbench
+                key={`${payload.company.symbol}-${anchorKey}`}
+                symbol={payload.company.symbol}
+                anchorKey={anchorKey}
+                anchorLabel={anchor.label}
+                anchorDate={anchor.date}
+                anchorPrecisionLabel={anchor.precisionLabel}
+                onJournalDirtyChange={setInquiryDirty}
+              />
+            ) : (
+              <section className="inquiry-unavailable" id="inquiry">
+                <span className="section-index">日期問盤</span>
+                <p>日期問盤需要交易所休市日曆與完整行情，目前只支援臺股。</p>
+              </section>
+            )}
+
+            {anchor && anchorKey ? (
+            <>
 
             <div className={`dashboard-grid dashboard-grid--${lens}`}>
               <section className="chart-panel" aria-labelledby="price-title">
@@ -954,16 +988,20 @@ export function CompanyExplorer() {
                   </div>
                 </div>
                 <div className="chart-context">
-                  <span>日線 · TWD</span>
+                  <span>日線 · {payload.market.currency}</span>
                   <span>{visibleBars.length} 個交易日</span>
                   <span>{visibleEvents.length} 個主要相位窗口</span>
                 </div>
-                <PriceChart
-                  bars={visibleBars}
-                  events={visibleEvents}
-                  selectedEvent={selectedEvent}
-                  onSelectEvent={(event) => setSelectedEventId(event.id)}
-                />
+                {visibleBars.length >= 2 ? (
+                  <PriceChart
+                    bars={visibleBars}
+                    events={visibleEvents}
+                    selectedEvent={selectedEvent}
+                    onSelectEvent={(event) => setSelectedEventId(event.id)}
+                  />
+                ) : (
+                  <p className="chart-empty">{payload.market.priceStatusReason || "這段期間沒有行情可畫。"}</p>
+                )}
               </section>
 
               <aside className="natal-panel" aria-labelledby="natal-title">
@@ -1034,7 +1072,7 @@ export function CompanyExplorer() {
                           <tr key={event.id} className={active ? "is-active" : ""}>
                             <td><time dateTime={event.date}>{formatDate(event.date)}</time></td>
                             <td><span className={`aspect-token aspect-token--${event.tone}`}>{event.transitGlyph}{event.aspectGlyph}{event.natalGlyph}</span><span><b>{event.transitBodyZh}{event.aspectZh}{event.natalBodyZh}</b><small>容許度 {event.orb.toFixed(2)}°</small></span></td>
-                            <td>NT$ {formatPrice(event.close)}</td>
+                            <td>{currencyPrefix} {formatPrice(event.close)}</td>
                             <td><ReturnValue value={event.return5} /></td>
                             <td><ReturnValue value={event.return20} /></td>
                             <td><button type="button" onClick={() => setSelectedEventId(event.id)} aria-label={`查看 ${formatDate(event.date)} 相位`} aria-pressed={active}>{active ? "正在看" : "展開"}<span aria-hidden="true">↗</span></button></td>
@@ -1042,7 +1080,7 @@ export function CompanyExplorer() {
                         );
                       })}
                       {!visibleEvents.length ? (
-                        <tr><td colSpan={6} className="empty-row">這個時間範圍沒有符合條件的主要相位，可切換到 1Y 查看。</td></tr>
+                        <tr><td colSpan={6} className="empty-row">{hasPrices ? "這個時間範圍沒有符合條件的主要相位，可切換到 1Y 查看。" : "沒有行情，就不回看歷史相位的價格結果。"}</td></tr>
                       ) : null}
                     </tbody>
                   </table>
@@ -1060,17 +1098,24 @@ export function CompanyExplorer() {
               </div>
             </section>
 
+            </>
+            ) : null}
+
             <section className="method-section" id="methodology">
               <div><span className="section-index">方法與界線</span><h3>這張圖可以怎麼讀</h3></div>
               <div className="method-grid">
-                <article><span>基準</span><h4>先看基準是什麼</h4><p>「首日上市交易」用交易所 09:00 開盤作為推定時間；「公司成立日」只有日期，不延伸到宮位。</p></article>
+                <article><span>基準</span><h4>先看基準是什麼</h4><p>首日交易以 {payload.market.sessionOpen}（{payload.market.timeZone}）為代理時間；成立日只有日期，不延伸到宮位。</p></article>
                 <article><span>事件</span><h4>再看事件當天</h4><p>標記以行運火星、木星、土星與本命重要行星的主要相位為主，取最近精確的交易日。</p></article>
-                <article><span>價格</span><h4>最後回到實際價格</h4><p>D+5 與 D+20 是從當日原始收盤價向後對照，未還原除權息。樣本小時，它只是線索。</p></article>
+                <article><span>價格</span><h4>最後回到實際價格</h4><p>D+5 與 D+20 從當日收盤價向後對照，價格基準：{payload.market.basis}。樣本小時，它只是線索。</p></article>
               </div>
               <div className="source-row">
                 <span>公司資料更新 {formatDate(payload.company.registryUpdatedAt)}</span>
-                <a href={payload.sources.company} target="_blank" rel="noreferrer">公司資料來源 ↗</a>
-                <a href={payload.sources.price} target="_blank" rel="noreferrer">個股日成交資訊 ↗</a>
+                <a href={payload.sources.company} target="_blank" rel="noreferrer">{payload.sources.companyLabel} ↗</a>
+                {payload.sources.price ? (
+                  <a href={payload.sources.price} target="_blank" rel="noreferrer">{payload.sources.priceLabel ?? "行情來源"} ↗</a>
+                ) : (
+                  <span>行情來源：未接入</span>
+                )}
               </div>
             </section>
           </>
@@ -1086,7 +1131,7 @@ export function CompanyExplorer() {
         <a className="brand brand--footer" href="#top"><span className="brand-mark" aria-hidden="true"><i /></span><span><b>盤勢</b><small>PANSHI</small></span></a>
         <p>把時間當成索引，把價格當成證據。</p>
         <nav className="footer-meta" aria-label="網站資訊">
-          <span>臺股資料研究工具</span>
+          <span>臺股・美股資料研究工具</span>
           <a href="https://www.youtube.com/channel/UCycI7woWFpc3bH2JIZsC80g" target="_blank" rel="noreferrer">今日五盤 · YouTube</a>
           <Link href={`${APP_BASE_PATH}/privacy`}>隱私與資料</Link>
           <Link href={`${APP_BASE_PATH}/terms`}>使用條款</Link>

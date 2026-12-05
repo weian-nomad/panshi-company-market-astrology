@@ -1,0 +1,33 @@
+{
+  "schema": "panshi.us-listing-anchors/v1",
+  "note": "First public trading dates for US listings, one entry per company, each read from the company's own investor-relations page. Wikidata's ticker start time is not used: it records renames and relistings. Companies without an entry here have no first-trade chart. Add entries only with a primary source and a verbatim quote of at most 15 words.",
+  "anchors": [
+    {
+      "symbol": "AAPL",
+      "wikidataId": "Q312",
+      "date": "1980-12-12",
+      "kind": "ipo-date-stated-by-company",
+      "sourceUrl": "https://investor.apple.com/faq/default.aspx",
+      "sourceQuote": "Apple’s initial public offering was on December 12, 1980.",
+      "retrievedAt": "2026-12-04"
+    },
+    {
+      "symbol": "MSFT",
+      "wikidataId": "Q2283",
+      "date": "1986-03-13",
+      "kind": "ipo-date-stated-by-company",
+      "sourceUrl": "https://www.microsoft.com/en-us/investor/faq",
+      "sourceQuote": "The offering price was $21.00 per share at the IPO on March 13, 1986.",
+      "retrievedAt": "2026-12-04"
+    },
+    {
+      "symbol": "NVDA",
+      "wikidataId": "Q182477",
+      "date": "1999-01-22",
+      "kind": "ipo-date-stated-by-company",
+      "sourceUrl": "https://investor.nvidia.com/investor-resources/faqs/default.aspx",
+      "sourceQuote": "NVIDIA went public on January 22, 1999 at $12/share.",
+      "retrievedAt": "2026-12-04"
+    }
+  ]
+}

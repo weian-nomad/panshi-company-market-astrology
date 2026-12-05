@@ -26,10 +26,13 @@ const INTENT_LABELS: Record<InquiryIntent, string> = {
 
 const HORIZONS: InquiryHorizon[] = [5, 20, 60];
 
+// Calendar dates are formatted in UTC from a UTC-noon instant, so readers
+// outside Taiwan do not see the previous day.
 const dateFormatter = new Intl.DateTimeFormat("zh-TW", {
   year: "numeric",
   month: "2-digit",
   day: "2-digit",
+  timeZone: "UTC",
 });
 
 const dateTimeFormatter = new Intl.DateTimeFormat("zh-TW", {
@@ -43,7 +46,7 @@ const dateTimeFormatter = new Intl.DateTimeFormat("zh-TW", {
 });
 
 function parseDate(date: string) {
-  return new Date(`${date}T00:00:00+08:00`);
+  return new Date(`${date}T12:00:00Z`);
 }
 
 function formatDate(date: string | null) {

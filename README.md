@@ -9,8 +9,10 @@
 ## 現在有什麼
 
 - 不用登入的臺股上市（TWSE）+ 上櫃（TPEx）公司代號搜尋。
-- 本機 SQLite 快取全部上市櫃公司 7 年歷史 OHLCV（見「資料快取」），不用每次請求即時打外部 API。
-- 「公司成立日」與「首日上市交易」雙命盤基準。
+- 美股（NYSE、NASDAQ）代號搜尋。Wikidata 名冊經 Nasdaq Trader 目錄核對，收錄 1,787 筆代號。首日交易盤目前支援 Apple、Microsoft、NVIDIA。行情由營運者匯入有授權的檔案。見 [公司算盤文件](docs/handoff-nom-72.md)。
+- 公司合盤候選頁 `/synastry`，並排呈現兩張命盤的主要相位、分類件數與共同觀察窗口。見 [計算方式與已知限制](docs/synastry-candidate.md)。
+- 臺股日線用本機 SQLite 快取，可回填最多 7 年。見「資料快取」。
+- 成立／創立日與首日公開交易兩種命盤基準。
 - 日期來源、交易所時區、時間精度與信心等級。
 - 行星本命輪、公司「時間質地」與所選行運相位。
 - 3M / 6M / 1Y 歷史價格與主要相位標記。
@@ -18,7 +20,7 @@
 - 「玄覽」與「驗證」雙鏡閱讀模式。
 - 未來 120 天觀察窗口、本機觀察簿與 deep link 分享。
 - 「問盤」流程：目標日期、當下情境與 5 / 20 / 60 個交易日歷史對照期。
-- 官方開休市日曆校正，非交易日會明示並順延。
+- 臺股問盤依官方開休市日曆校正，非交易日會明示並順延。
 - 最長七年的同組態研究：樣本數、收盤價變動中位數、四分位、正變動筆數與期間最低偏離。
 - 官方除權息、股東會、當期重大訊息與暫停交易核對，未完整涵蓋處會直接標示。
 - 本機決策日誌：行動理由、可推翻條件、回看日期與當時資料日期。
@@ -31,8 +33,9 @@
 - 交易日：[臺灣證券交易所市場開休市日期](https://www.twse.com.tw/zh/trading/holiday.html)。公告日曆不包含尚未發生的臨時休市。
 - 公司事件：[臺灣證券交易所 OpenAPI](https://openapi.twse.com.tw/)。目前只接入 TWSE 除權息、股東會、當期重大訊息與暫停交易；TPEx 對應事件與法說/財報排程尚未涵蓋。
 - 行星黃經：`astronomy-engine`。
-- 首日交易盤以 `Asia/Taipei` 09:00 為開盤代理值，明確標記為「推定時間」。
-- 成立日通常沒有時分，其他行星以當日中點估算；月亮、上升、宮位與其他時辰敏感結果保持空白。
+- 首日交易盤使用固定代理時間。臺股為臺北 09:00，美股為紐約 09:30。美股按各日的美東時區規則換算。
+- 成立／創立盤以當地中午估算行星位置，省略月亮、上升與宮位。
+- 臺股公司 API 的新增欄位與上櫃標籤列於 [公司算盤文件](docs/handoff-nom-72.md#臺股)。公司與合盤 API 的非預期錯誤統一回傳 HTTP 502 和固定訊息。
 
 ## 資料快取
 
@@ -59,14 +62,16 @@ npm run update:market     # 沿 ingest ledger 增量追上最新交易日，並�
 
 ```bash
 npm ci
-npm run dev
+npm run dev -- --hostname 127.0.0.1
 ```
 
 建置與檢查：
 
 ```bash
 npm run lint
-npx tsc --noEmit --incremental false
+npx tsc --noEmit
+npm run test:chart
+npm run test:studio
 npm test
 ```
 
@@ -89,10 +94,10 @@ docker run --rm -p 3000:3000 -e SITE_URL=http://localhost:3000 panshi
 
 ## 公開版本
 
-- Nomad SustainTech：<https://panshi.nomadsustaintech.com/>（自己的子網域）
+- Nomad SustainTech：<https://panshi.nomadsustaintech.com/>
 - 隱私與資料：<https://panshi.nomadsustaintech.com/privacy>；使用條款：<https://panshi.nomadsustaintech.com/terms>
-- 正式環境以非特權、非 root Docker 容器在獨立執行環境中運作。
-- `SITE_URL` 用來產生 canonical 與社群分享網址；它不是秘密。
+- `SITE_URL` 用來產生 canonical 與社群分享網址。
+- 新版本須通過依賴安全稽核後才可對外發布。
 
 ## 產品研究
 

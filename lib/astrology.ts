@@ -1,5 +1,6 @@
 import { Body, Ecliptic, GeoVector } from "astronomy-engine";
 import { startsNewTransitEpisode } from "@/lib/transit-episodes";
+import { TAIPEI_CLOCK, marketMoment, type MarketClock } from "@/lib/zoned-time";
 
 export type PriceBar = {
   date: string;
@@ -100,7 +101,8 @@ const SIGNS_ZH = [
   "雙魚",
 ] as const;
 
-const ASPECTS = [
+/** Major aspects used everywhere in Panshi (exported for the synastry candidate). */
+export const ASPECTS = [
   { key: "conjunction", angle: 0, zh: "合相", glyph: "☌", tone: "focus" },
   { key: "square", angle: 90, zh: "四分相", glyph: "□", tone: "tension" },
   { key: "trine", angle: 120, zh: "三分相", glyph: "△", tone: "flow" },
@@ -141,24 +143,9 @@ function nearestAspect(gap: number): { aspect: AspectDefinition; orb: number } {
   return { aspect, orb };
 }
 
-function localTaipeiMoment(dateText: string, hour: number) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateText);
-  if (!match) throw new Error("日期格式不正確");
-
-  const [, yearText, monthText, dayText] = match;
-  const year = Number(yearText);
-  const month = Number(monthText);
-  const day = Number(dayText);
-  const utc = new Date(Date.UTC(year, month - 1, day, hour - 8, 0, 0));
-
-  if (
-    utc.getUTCFullYear() !== year ||
-    utc.getUTCMonth() !== month - 1 ||
-    utc.getUTCDate() !== day
-  ) {
-    throw new Error("日期不存在");
-  }
-  return utc;
+/** The moment a market session opens on `dateText`, in that market's clock. */
+function sessionMoment(dateText: string, clock: MarketClock) {
+  return marketMoment(dateText, clock.sessionOpen.hour, clock.sessionOpen.minute, clock);
 }
 
 function longitude(body: Body, date: Date) {
@@ -172,8 +159,17 @@ function isRetrograde(body: Body, date: Date) {
   return delta < 0;
 }
 
-export function buildNatalChart(dateText: string, hour: number): PlanetPosition[] {
-  const date = localTaipeiMoment(dateText, hour);
+/**
+ * Planet positions at a market-local wall time. The defaults (Taipei clock,
+ * whole hour) reproduce the original Taiwan charts exactly.
+ */
+export function buildNatalChart(
+  dateText: string,
+  hour: number,
+  clock: MarketClock = TAIPEI_CLOCK,
+  minute = 0,
+): PlanetPosition[] {
+  const date = marketMoment(dateText, hour, minute, clock);
   return PLANETS.map((planet) => {
     const lon = longitude(planet.body, date);
     return {
@@ -196,12 +192,13 @@ function forwardReturn(bars: PriceBar[], index: number, sessions: number) {
 export function buildTransitEvents(
   natal: PlanetPosition[],
   bars: PriceBar[],
+  clock: MarketClock = TAIPEI_CLOCK,
 ): TransitEvent[] {
   const candidates: Array<TransitEvent & { key: string; timestamp: number }> = [];
   const targets = natal.filter((planet) => NATAL_TARGETS.has(planet.body));
 
   bars.forEach((bar, index) => {
-    const session = localTaipeiMoment(bar.date, 9);
+    const session = sessionMoment(bar.date, clock);
     for (const transit of TRANSIT_BODIES) {
       const transitLongitude = longitude(transit.body, session);
       for (const target of targets) {
@@ -252,18 +249,32 @@ export function buildTransitEvents(
     .map(omitCandidateMetadata);
 }
 
+function addCalendarDays(dateText: string, days: number) {
+  const date = new Date(`${dateText}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+/**
+ * Upcoming windows, one sample per market-local calendar day at the session
+ * open. Each day is resolved on its own, so a daylight-saving change inside the
+ * window does not shift the sample by an hour. (Taiwan's fixed UTC+8 gives the
+ * same instants as the original fixed 24-hour stepping.)
+ */
 export function buildUpcomingTransitEvents(
   natal: PlanetPosition[],
   fromDateText: string,
   totalDays = 120,
+  clock: MarketClock = TAIPEI_CLOCK,
+  limit = 5,
 ): UpcomingTransitEvent[] {
-  const from = localTaipeiMoment(fromDateText, 9);
+  sessionMoment(fromDateText, clock);
   const targets = natal.filter((planet) => NATAL_TARGETS.has(planet.body));
   const candidates: Array<UpcomingTransitEvent & { key: string; timestamp: number }> = [];
 
   for (let day = 1; day <= totalDays; day += 1) {
-    const moment = new Date(from.getTime() + day * DAY_MS);
-    const date = new Date(moment.getTime() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const date = addCalendarDays(fromDateText, day);
+    const moment = sessionMoment(date, clock);
     for (const transit of TRANSIT_BODIES) {
       const transitLongitude = longitude(transit.body, moment);
       for (const target of targets) {
@@ -309,15 +320,16 @@ export function buildUpcomingTransitEvents(
 
   return selected
     .sort((a, b) => a.timestamp - b.timestamp)
-    .slice(0, 5)
+    .slice(0, limit)
     .map(omitCandidateMetadata);
 }
 
 function transitConfigurationsForDate(
   natal: PlanetPosition[],
   dateText: string,
+  clock: MarketClock,
 ): TransitConfiguration[] {
-  const session = localTaipeiMoment(dateText, 9);
+  const session = sessionMoment(dateText, clock);
   const targets = natal.filter((planet) => NATAL_TARGETS.has(planet.body));
   const configurations: TransitConfiguration[] = [];
 
@@ -355,8 +367,9 @@ export function buildTransitSnapshot(
   natal: PlanetPosition[],
   dateText: string,
   activeOrb = 3,
+  clock: MarketClock = TAIPEI_CLOCK,
 ): TransitConfiguration[] {
-  return transitConfigurationsForDate(natal, dateText)
+  return transitConfigurationsForDate(natal, dateText, clock)
     .filter((configuration) => configuration.orb <= activeOrb);
 }
 
@@ -364,11 +377,12 @@ export function buildHistoricalTransitEpisodes(
   natal: PlanetPosition[],
   bars: PriceBar[],
   peakOrb = 1.25,
+  clock: MarketClock = TAIPEI_CLOCK,
 ): HistoricalTransitEpisode[] {
   const bySignature = new Map<string, HistoricalTransitEpisode[]>();
 
   bars.forEach((bar, barIndex) => {
-    for (const configuration of transitConfigurationsForDate(natal, bar.date)) {
+    for (const configuration of transitConfigurationsForDate(natal, bar.date, clock)) {
       if (configuration.orb > peakOrb) continue;
       const episode = { ...configuration, barIndex, close: bar.close };
       bySignature.set(configuration.signature, [

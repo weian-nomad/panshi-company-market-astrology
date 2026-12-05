@@ -13,6 +13,8 @@
 - Do not commit secrets, private user data, analytics exports, or runtime logs.
 - Environment variables belong in deployment configuration, never source files.
 - Covers both TWSE (上市) and TPEx (上櫃) listed companies. Daily OHLCV is cached locally in SQLite (`MARKET_DB_PATH`, default `data/panshi-market.db`) via bulk whole-market endpoints — never fetch a full historical range per-symbol at request time. `lib/market-data.ts` reads cache-first and only live-fetches a small, wall-clock-capped recent gap; a deep/empty cache degrades gracefully (`coverage.complete: false`), it must never make the request hang.
+- 美股名冊 `data/us-company-registry.json` 由 `npm run build:us-registry` 以 Wikidata（CC0）資料及 Nasdaq Trader symbol directory 建立。首日交易日只採 `data/us-listing-anchors.json`，每筆須有一手來源與不超過 15 個英文單字的引文。Wikidata 代號開始日期可能是更名或轉板日期，禁止用於首日交易盤。美股日線由營運者取得授權後以 `npm run import:us-prices` 匯入，行情和來源、授權、價格基準一併入庫。匯入規格見 `docs/handoff-nom-72.md`。
+- Taiwan charts use the fixed UTC+8 clock (`lib/zoned-time.ts`); `tests/fixtures/tw-astrology-golden.json` must keep passing. The company × company synastry page is a reversible candidate (`docs/synastry-candidate.md`).
 - `scripts/backfill-market-history.ts` (one-time, resumable) and `scripts/update-latest-market-day.ts` (daily incremental) populate the cache; run via `node --import ./scripts/register-path-alias.mjs <script>` since they execute outside the Next.js bundler and need the `@/` alias + JSON import-attribute shims that loader provides.
 
 ## Daily video engine
@@ -45,7 +47,7 @@
 ## Development
 
 - Node.js 24 is the supported runtime.
-- Run `npm run lint`, `npx tsc --noEmit --incremental false`, and `npm test` before release.
+- 發布前執行 `npm run lint`、`npx tsc --noEmit`、`npm run test:chart`、`npm run test:studio` 與 `npm test`。依賴須通過 `npm audit --omit=dev` 的發布門檻。
 - Keep the Docker container non-root and expose only port 3000.
 - `/api/health` must remain lightweight and independent of upstream market-data availability.
 
@@ -60,6 +62,5 @@
 
 ## Deployment
 
-- Public route: `https://panshi.nomadsustaintech.com/` (own subdomain, own host — not a path under the main site).
-- Deploy with a health check and preserve the previous image for rollback.
-- Do not place infrastructure credentials, private hostnames, or server paths in this public repository.
+- 部署由營運者處理。確認健康檢查並保留上一版映像供回復。
+- 公開程式庫不得記錄正式環境憑證、內部主機名或伺服器路徑。

@@ -9,7 +9,7 @@
     "dev": "next dev",
     "build": "next build --webpack",
     "start": "next start -H 0.0.0.0",
-    "test": "npm run build && npm run test:standalone && node --test tests/rendered-html.test.mjs && npm run test:logic",
+    "test": "npm run build && npm run test:standalone && node --test tests/rendered-html.test.mjs && npm run test:logic && npm run test:chart",
     "test:logic": "tsx --test tests/inquiry-logic.test.ts",
     "test:standalone": "node scripts/assert-standalone-clean.mjs",
     "test:studio": "tsx --test studio/__tests__/*.test.ts",
@@ -17,12 +17,15 @@
     "typecheck": "tsc --noEmit",
     "backfill:market": "node --import ./scripts/register-path-alias.mjs scripts/backfill-market-history.ts",
     "update:market": "node --import ./scripts/register-path-alias.mjs scripts/update-latest-market-day.ts",
+    "build:us-registry": "node --import ./scripts/register-path-alias.mjs scripts/build-us-registry.ts",
+    "import:us-prices": "node --import ./scripts/register-path-alias.mjs scripts/import-us-prices.ts",
     "studio:generate": "tsx studio/commands/generate-daily.ts",
     "studio:publish": "tsx studio/commands/publish-ready.ts",
     "studio:oauth": "tsx studio/commands/oauth-youtube.ts",
     "studio:preview": "remotion studio studio/remotion/index.ts --public-dir=studio/assets/remotion-public",
     "studio:compositions": "remotion compositions studio/remotion/index.ts --public-dir=studio/assets/remotion-public",
-    "lint": "eslint . --ignore-pattern .next --ignore-pattern dist"
+    "lint": "eslint . --ignore-pattern .next --ignore-pattern dist",
+    "test:chart": "tsx --test tests/chart-clock.test.ts tests/us-market.test.ts tests/synastry.test.ts tests/company-chart.test.ts tests/tw-api-contract.test.ts tests/us-price-cli.test.ts"
   },
   "dependencies": {
     "@fontsource/ibm-plex-mono": "^5.2.7",
