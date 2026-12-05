@@ -1,0 +1,22 @@
+{
+  "schema": "panshi.tw-issuer-map/v1",
+  "generatedAt": "2026-12-05T02:36:26.297Z",
+  "source": "Wikidata Query Service (CC0 1.0)",
+  "issuers": [
+    {
+      "symbol": "2303",
+      "wikidataId": "Q143616",
+      "usSymbol": "UMC"
+    },
+    {
+      "symbol": "2330",
+      "wikidataId": "Q713418",
+      "usSymbol": "TSM"
+    },
+    {
+      "symbol": "2412",
+      "wikidataId": "Q717531",
+      "usSymbol": "CHT"
+    }
+  ]
+}

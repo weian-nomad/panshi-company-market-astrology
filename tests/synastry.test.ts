@@ -102,6 +102,6 @@ describe("return correlation", () => {
 describe("issuer identity", () => {
   it("share classes of one company are the same issuer", () => {
     assert.ok(sameIssuer("wikidata:Q14289857", "wikidata:Q14289857"));
-    assert.ok(!sameIssuer("tw:2330", "wikidata:Q713418"));
+    assert.ok(!sameIssuer("tw:1101", "wikidata:Q713418"));
   });
 });

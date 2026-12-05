@@ -77,7 +77,7 @@ describe("Taiwan payload", () => {
     assert.equal(payload.market.timeZone, "Asia/Taipei");
     assert.equal(payload.market.sessionOpen, "09:00");
     assert.equal(payload.market.basis, "原始收盤價（未還原除權息）");
-    assert.equal(payload.company.issuerId, "tw:2330");
+    assert.equal(payload.company.issuerId, "wikidata:Q713418", "2330 shares its issuer identity with the US listing TSM");
     const listing = payload.anchors.listing;
     const established = payload.anchors.established;
     assert.ok(listing.available && established.available);

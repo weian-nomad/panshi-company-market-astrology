@@ -12,6 +12,7 @@ import {
 } from "../lib/us-registry-build.ts";
 import { findUsCompany, findUsListingAnchor } from "../lib/us-company-data.ts";
 import usListingAnchors from "../data/us-listing-anchors.json" with { type: "json" };
+import twIssuerMap from "../data/tw-issuer-map.json" with { type: "json" };
 
 const NYSE = "http://www.wikidata.org/entity/Q13677";
 const NASDAQ = "http://www.wikidata.org/entity/Q82059";
@@ -210,5 +211,21 @@ describe("operator price files", () => {
     assert.throws(() => validateProvenance({ ...ok, sourceName: "unknown" }), /來源名稱/);
     assert.throws(() => validateProvenance({ ...ok, licenceNote: "N/A" }), /授權/);
     assert.throws(() => validateProvenance({ ...ok, basis: "adjusted" }), /價格基準/);
+  });
+});
+
+describe("Taiwan–US issuer map", () => {
+  it("every mapped Taiwan code points at an entity that is in the US registry under the stated ticker", () => {
+    assert.ok(twIssuerMap.issuers.length >= 1);
+    for (const row of twIssuerMap.issuers) {
+      assert.match(row.symbol, /^\d{4,6}$/);
+      const us = findUsCompany(row.usSymbol);
+      assert.ok(us, `${row.usSymbol} must be in the US registry`);
+      assert.equal(us.wikidataId, row.wikidataId);
+    }
+  });
+  it("2330 and TSM resolve to the same issuer", () => {
+    const tsmc = twIssuerMap.issuers.find((row) => row.symbol === "2330");
+    assert.equal(tsmc?.usSymbol, "TSM");
   });
 });

@@ -17,6 +17,7 @@ import {
 import { findCompanyUnified, getPriceBarsUnified } from "@/lib/market-data";
 import { getCachedPriceBars, getImportedPriceBars, priceImportSources } from "@/lib/market-db";
 import { PublicError } from "@/lib/public-error";
+import twIssuerMap from "@/data/tw-issuer-map.json";
 import { REGIONS, priceCacheKey, type Exchange, type Region } from "@/lib/markets";
 import { PRICE_BASIS_LABEL } from "@/lib/price-import";
 import { TPEX_COMPANY_ENDPOINT, TPEX_PRICE_SOURCE_PAGE } from "@/lib/tpex-data";
@@ -99,6 +100,16 @@ export type CompanyChartPayload = {
 
 export class CompanyNotFoundError extends PublicError {}
 
+/** Taiwan codes whose issuer is also in the US registry share that issuer's identity. */
+const TW_ISSUER_IDS = new Map(
+  (twIssuerMap.issuers as Array<{ symbol: string; wikidataId: string }>).map((row) => [row.symbol, row.wikidataId]),
+);
+
+function taiwanIssuerId(symbol: string) {
+  const wikidataId = TW_ISSUER_IDS.get(symbol);
+  return wikidataId ? `wikidata:${wikidataId}` : `tw:${symbol}`;
+}
+
 function monthsAgoIso(months: number, notBefore?: string | null) {
   const now = new Date();
   const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - months, 1));
@@ -144,7 +155,7 @@ async function buildTaiwanChart(symbol: string, months: number): Promise<Company
     company: {
       symbol,
       region: "TW",
-      issuerId: `tw:${symbol}`,
+      issuerId: taiwanIssuerId(symbol),
       shortName: row.shortName.trim(),
       fullName: row.fullName.trim(),
       englishName: row.englishName.trim(),
